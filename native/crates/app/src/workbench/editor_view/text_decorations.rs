@@ -190,8 +190,8 @@ impl Workbench {
         let document = editor.document();
         let mut injections = Vec::new();
         for (index, decoration) in editor.text_decorations.iter().enumerate() {
-            let whole_line = self.decoration_style(decoration).is_some_and(|style| style.is_whole_line);
-            for (side, position) in content_positions(decoration, whole_line, &document.lines).into_iter().enumerate() {
+            for side in 0..2 {
+                let position = decoration.content_position(side, &document.lines);
                 let Some(mut content) = self.decoration_content_style(decoration, side) else { continue };
                 // The view line's `nowrap` drops collapsible spaces at its start and end; an `inline-block` content is
                 // its own line box, trimmed at both.
@@ -443,16 +443,6 @@ pub(in crate::workbench) fn overlay_text_decoration_styles(base: Vec<(Range<usiz
     result
 }
 
-/// Where `decoration`'s `before` and `after` content go: the ends of its range, which inlineDecorations.ts
-/// `_getOrCreateViewModelDecoration` widens to column 1 of its first line and the max column of its last line when it
-/// is `isWholeLine`.
-fn content_positions(decoration: &TextDecoration, whole_line: bool, lines: &[String]) -> [Position; 2] {
-    match whole_line {
-        true => [Position::new(decoration.start.line, 0), Position::new(decoration.end.line, lines[decoration.end.line].chars().count())],
-        false => [decoration.start, decoration.end],
-    }
-}
-
 /// A CSS `font-style`, which replaces an italic token's when it is `normal`.
 fn font_style(style: &str) -> Option<FontStyle> {
     match style.trim() {
@@ -488,22 +478,7 @@ fn bordered(area: Div, widths: [f32; 4], color: Rgba, dashed: bool) -> Div {
 mod tests {
     use gpui::{FontWeight, HighlightStyle, Hsla, Rgba};
 
-    use super::{content_positions, font_weight, overlay_text_decoration_styles};
-    use crate::editor::Position;
-    use crate::editor::decoration_types::TextDecoration;
-
-    /// Error Lens's decoration (#890): an empty range at the error's column, `after` content, `isWholeLine`.
-    #[test]
-    fn a_whole_line_decorations_content_goes_at_the_start_and_end_of_its_lines() {
-        let lines = vec!["foo(bar.missingMember),".to_owned(), "baz();".to_owned()];
-        let error = TextDecoration::new("errorlens", Position::new(0, 8), Position::new(0, 8));
-        assert_eq!(content_positions(&error, true, &lines), [Position::new(0, 0), Position::new(0, 23)]);
-        // Over two lines: `before` at the first one's start, `after` at the last one's end.
-        let span = TextDecoration::new("span", Position::new(0, 4), Position::new(1, 3));
-        assert_eq!(content_positions(&span, true, &lines), [Position::new(0, 0), Position::new(1, 6)]);
-        // Without `isWholeLine` the content stays at the range's ends.
-        assert_eq!(content_positions(&span, false, &lines), [Position::new(0, 4), Position::new(1, 3)]);
-    }
+    use super::{font_weight, overlay_text_decoration_styles};
 
     #[test]
     fn a_decorations_color_replaces_the_tokens_and_keeps_its_other_properties() {
