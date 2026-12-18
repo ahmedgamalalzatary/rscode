@@ -162,12 +162,11 @@ impl Workbench {
             return;
         }
         cx.stop_propagation();
-        self.focus_group(group, window, cx);
+        self.activate_group(group);
         let document = self.untitled_document(None);
         self.editors.open(document, false);
-        if let Some(index) = self.editors.active_index() {
-            self.editors.move_editor(index, self.editors.editors.len() - 1);
-        }
+        let index = self.editors.active_index().expect("the untitled editor just opened");
+        self.editors.move_editor(index, self.editors.editors.len() - 1);
         window.focus(&self.editor_focus, cx);
         self.editors_changed(cx);
     }
