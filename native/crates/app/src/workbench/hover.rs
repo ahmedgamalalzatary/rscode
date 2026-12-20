@@ -1074,10 +1074,10 @@ pub(super) fn link_spans(blocks: &mut [Block]) -> Vec<Vec<&mut Span>> {
     for block in blocks {
         match block {
             Block::Paragraph(inline) | Block::Heading(_, inline) => {
-                for span in &mut inline.spans {
-                    if span.link.is_none() {
-                        continue;
-                    }
+                let mut spans: Vec<&mut Span> = inline.spans.iter_mut().chain(inline.icon_links.iter_mut().map(|(_, span)| span)).filter(|span| span.link.is_some()).collect();
+                // Links are numbered in document order; an icon's span goes with the text of its link.
+                spans.sort_by_key(|span| span.link_index);
+                for span in spans {
                     let continues = links.last().is_some_and(|link| link[0].link_index == span.link_index);
                     match links.last_mut().filter(|_| continues) {
                         Some(link) => link.push(span),

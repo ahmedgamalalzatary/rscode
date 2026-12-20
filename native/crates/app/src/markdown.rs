@@ -27,6 +27,8 @@ pub struct Inline {
     pub spans: Vec<Span>,
     /// The byte offset in `text` each icon sits at, and its codicon id.
     pub icons: Vec<(usize, String)>,
+    /// The icons inside a link: the index in `icons` and the link as a span with an empty range, as an icon has no text.
+    pub icon_links: Vec<(usize, Span)>,
     /// The paragraph is a `history-item-hover-references` section's (scmHistory.ts `toHistoryItemHoverContent`): its
     /// labels as flex items 4px apart, their codicons at scm.css' sizes. The hover sets it, the parse never does.
     pub labels: bool,
@@ -306,6 +308,8 @@ impl Builder<'_, '_> {
             let offset = last.text.len();
             last.text.push_str(&inline.text);
             last.spans.extend(inline.spans.into_iter().map(|span| Span { range: span.range.start + offset..span.range.end + offset, ..span }));
+            let icons = last.icons.len();
+            last.icon_links.extend(inline.icon_links.into_iter().map(|(icon, span)| (icon + icons, Span { range: span.range.start + offset..span.range.end + offset, ..span })));
             last.icons.extend(inline.icons.into_iter().map(|(at, icon)| (at + offset, icon)));
             return;
         }
@@ -348,6 +352,10 @@ impl Builder<'_, '_> {
                 inline.spans.push(Span { range: start..inline.text.len(), ..span.clone() });
             }
             if let Some(icon) = icon {
+                if span.link.is_some() {
+                    let at = inline.text.len();
+                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, ..span.clone() }));
+                }
                 inline.icons.push((inline.text.len(), icon.to_owned()));
             }
             rest = after;
