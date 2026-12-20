@@ -23,6 +23,7 @@ pub(crate) mod auxiliary_windows;
 mod history_actions;
 mod configuration_resolver;
 mod context_menu;
+mod menu_hide;
 mod appearance_customization;
 pub mod custom_editors;
 mod call_stack_menu;
@@ -583,6 +584,9 @@ pub struct Workbench {
     /// `contributes.commands` icons, for the view toolbars.
     pub command_icons: HashMap<String, crate::menus::CommandIcon>,
     pub submenu_icons: HashMap<crate::menus::MenuId, crate::menus::CommandIcon>,
+    /// `MenuId.id` of the contributed submenus, which a toolbar hides them by.
+    pub submenu_ids: HashMap<crate::menus::MenuId, String>,
+    hidden_commands: std::cell::RefCell<menu_hide::HiddenCommands>,
     webview_views: webview_views::WebviewViews,
     pub extensions_viewlet: extensions_view::ExtensionsViewlet,
     pub extension_editors: Vec<extension_editor::ExtensionEditor>,
@@ -1030,6 +1034,8 @@ impl Workbench {
             github_clients: Default::default(),
             command_icons: HashMap::new(),
             submenu_icons: HashMap::new(),
+            submenu_ids: HashMap::new(),
+            hidden_commands: Default::default(),
             webview_views: Default::default(),
             extensions_viewlet: extensions_view::ExtensionsViewlet::new(cx),
             extension_editors: Vec::new(),
