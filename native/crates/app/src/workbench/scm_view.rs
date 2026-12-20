@@ -1331,8 +1331,8 @@ impl Workbench {
                 let max_scroll_top = (lines.len() as f32 * frame.input_line_height + 4. - content_height).max(0.);
                 let scroll_top = self.scm.preview_scroll_tops.borrow_mut().entry(provider.handle).or_default().clone();
                 scroll_top.set(scroll_top.get().min(max_scroll_top));
-                let selector = format!("scm-input-preview-{}", provider.handle);
-                let rows = div().debug_selector(move || selector.clone()).absolute().top(px(2. - scroll_top.get())).left_0().flex().flex_col().children(lines);
+                let handle = provider.handle;
+                let rows = div().debug_selector(move || format!("scm-input-preview-{handle}")).absolute().top(px(2. - scroll_top.get())).left_0().flex().flex_col().children(lines);
                 div()
                     .relative()
                     .size_full()
