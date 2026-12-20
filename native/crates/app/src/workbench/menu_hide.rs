@@ -125,6 +125,14 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The items of a toolbar's primary group in `context`, in order, the hidden ones too.
+    pub(super) fn toolbar_primary_items(&self, menu: MenuId, context: &KeyContext) -> Vec<&MenuItem> {
+        let primary = primary_group(menu);
+        let mut items: Vec<&MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
+        items.sort_by(|a, b| compare_menu_items(a, b));
+        items
+    }
+
     /// The actions of a toolbar's "...": `WorkbenchToolBar.setActions` puts the hidden primary items before `secondary`.
     pub(super) fn with_hidden_toolbar_actions(&self, menu: MenuId, context: &KeyContext, secondary: Vec<MenuAction>) -> Vec<MenuAction> {
         if hideable_menu(menu).is_none() {
@@ -178,10 +186,8 @@ impl Workbench {
             None => actions.push(command("label".into(), localize_key(Some("vs/platform/actions/browser/toolbar#hide"), "Hide").into_owned(), false, false)),
         }
         actions.push(MenuAction::Separator);
-        let mut items: Vec<&MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary_group(menu) && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
-        items.sort_by(|a, b| compare_menu_items(a, b));
         let mut modified = false;
-        for item in items {
+        for item in self.toolbar_primary_items(menu, context) {
             let Some(id) = self.menu_item_id(item) else { continue };
             let hidden = self.is_menu_item_hidden(item);
             modified |= hidden != hidden_by_default(menu, &id);

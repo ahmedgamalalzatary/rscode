@@ -429,8 +429,7 @@ impl Workbench {
     /// nested.
     pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
-        let button = self.toolbar_context_menu(menu, None, &context, self.icon("ellipsis", 22., 16., foreground).id(id), cx);
-        button
+        self.toolbar_context_menu(menu, None, &context, self.icon("ellipsis", 22., 16., foreground).id(id), cx)
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
