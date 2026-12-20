@@ -79,8 +79,7 @@ impl Workbench {
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
-        // `isWholeLine` is the type's, the same in every theme kind.
-        let (stickiness, is_whole_line) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(true).is_whole_line)).unwrap_or_default();
+        let (stickiness, is_whole_line) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line)).unwrap_or_default();
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
@@ -749,7 +748,7 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
     }
 }
 
-fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
+pub(super) fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
     let (sender, receiver) = futures::channel::oneshot::channel();
     _ = sender.send(saved);
     receiver

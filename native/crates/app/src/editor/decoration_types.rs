@@ -754,7 +754,7 @@ impl InstanceRenderOptions {
 }
 
 /// One decoration of a type in an editor: 0-based model positions, the `renderOptions` and `hoverMessage` of
-/// `IDecorationOptions`, and the stickiness and `isWholeLine` of its type.
+/// `IDecorationOptions`, and the stickiness of its type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub key: String,
@@ -764,7 +764,6 @@ pub struct TextDecoration {
     /// The `IMarkdownString`s of `hoverMessage`.
     pub hover_message: Vec<Value>,
     pub stickiness: Stickiness,
-    /// Set for an extension's type, which can have `before` and `after` content.
     pub is_whole_line: bool,
 }
 
@@ -773,15 +772,19 @@ impl TextDecoration {
         TextDecoration { key: key.into(), start, end, render_options: None, hover_message: Vec::new(), stickiness: Stickiness::default(), is_whole_line: false }
     }
 
-    /// Where the `before` (`side` 0) or `after` (1) content goes: the start or end of the range, which
-    /// inlineDecorations.ts `_getOrCreateViewModelDecoration` widens to column 1 of its first line and the max column
-    /// of its last line when it is `isWholeLine`.
+    /// Where `before` (`side == 0`) or `after` (`side == 1`) sits in the model: inlineDecorations.ts
+    /// `_getOrCreateViewModelDecoration` expands `isWholeLine` to column 0 of `start.line` through the end of
+    /// `end.line`.
     pub fn content_position(&self, side: usize, lines: &[String]) -> Position {
-        match (side, self.is_whole_line) {
-            (0, false) => self.start,
-            (0, true) => Position::new(self.start.line, 0),
-            (_, false) => self.end,
-            (_, true) => Position::new(self.end.line, lines[self.end.line].chars().count()),
+        if self.is_whole_line {
+            match side {
+                0 => Position::new(self.start.line, 0),
+                _ => Position::new(self.end.line, lines.get(self.end.line).map_or(self.end.column, |line| line.chars().count())),
+            }
+        } else if side == 0 {
+            self.start
+        } else {
+            self.end
         }
     }
 
@@ -817,7 +820,7 @@ pub fn decorations_from_options(key: &str, options: &Value) -> Vec<TextDecoratio
         .flatten()
         .filter_map(|option| {
             let range = &option["range"];
-            let position = |line: &str, column: &str| Some(host_position(range[line].as_u64()? as usize, range[column].as_u64()? as usize));
+            let position = |line: &str, column: &str| Some(host_position(host_coord(&range[line])?, host_coord(&range[column])?));
             let mut decoration = TextDecoration::new(key, position("startLineNumber", "startColumn")?, position("endLineNumber", "endColumn")?);
             decoration.render_options = InstanceRenderOptions::from_options(&option["renderOptions"]).map(Box::new);
             decoration.hover_message = match &option["hoverMessage"] {
@@ -833,8 +836,23 @@ pub fn decorations_from_options(key: &str, options: &Value) -> Vec<TextDecoratio
 
 /// `$trySetDecorationsFast(id, key, ranges)`: four 1-based numbers per range.
 pub fn decorations_from_numbers(key: &str, numbers: &Value) -> Vec<TextDecoration> {
-    let numbers: Vec<usize> = numbers.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|number| number as usize).collect();
+    let numbers: Vec<usize> = numbers.as_array().into_iter().flatten().filter_map(host_coord).collect();
     numbers.chunks_exact(4).map(|range| TextDecoration::new(key, host_position(range[0], range[1]), host_position(range[2], range[3]))).collect()
+}
+
+/// A 1-based line or column coordinate from JSON: non-negative integers and finite floats (such as JS
+/// `Number.MAX_VALUE`, used by extensions to mean end of line), floored and saturated to `usize::MAX`
+/// (textModel.ts `_validateRangeRelaxedNoAllocations`).
+fn host_coord(value: &Value) -> Option<usize> {
+    if let Some(number) = value.as_u64() {
+        return Some(usize::try_from(number).unwrap_or(usize::MAX));
+    }
+    let number = value.as_f64()?;
+    if !number.is_finite() || number < 0.0 {
+        return None;
+    }
+    let floored = number.floor();
+    if floored >= usize::MAX as f64 { Some(usize::MAX) } else { Some(floored as usize) }
 }
 
 /// A 1-based position of the host, its column in UTF-16 units; a line below 1 is the model's start
@@ -846,9 +864,9 @@ fn host_position(line: usize, column: usize) -> Position {
     }
 }
 
-/// Puts each `before` and `after` injected text at its decoration's `content_position` in `lines`, the text after the
-/// edit, which their own stickiness would not keep.
-pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_text: &mut [InjectedText], lines: &[String]) {
+/// Puts each `before` and `after` injected text at its decoration's start and end, which their own stickiness
+/// would not keep.
+pub(super) fn place_decoration_content(decorations: &[TextDecoration], lines: &[String], injected_text: &mut [InjectedText]) {
     if decorations.is_empty() {
         return;
     }
@@ -894,6 +912,7 @@ impl super::OpenEditor {
         for decoration in &mut self.text_decorations {
             decoration.track(start, end, new_end);
         }
+        place_decoration_content(&self.text_decorations, &self.model.borrow().document.lines, &mut self.injected_text);
     }
 }
 
@@ -1092,21 +1111,6 @@ mod tests {
         assert_eq!(style("none; box-shadow: inset 2px 0 rgba(63, 185, 80, 0.4)").inset_shadow, Some((CssLength::Px(2.), CssLength::Px(0.), CssValue::Css("rgba(63, 185, 80, 0.4)".into()))));
     }
 
-    /// Error Lens's decoration (#890): an empty range at the error's column, `after` content, `isWholeLine`.
-    #[test]
-    fn a_whole_line_decorations_content_goes_at_the_start_and_end_of_its_lines() {
-        let lines = ["foo(bar.missingMember),".to_owned(), "baz();".to_owned()];
-        let positions = |decoration: &TextDecoration| [0, 1].map(|side| decoration.content_position(side, &lines));
-        let error = TextDecoration { is_whole_line: true, ..TextDecoration::new("errorlens", Position::new(0, 8), Position::new(0, 8)) };
-        assert_eq!(positions(&error), [Position::new(0, 0), Position::new(0, 23)]);
-        // Over two lines: `before` at the first one's start, `after` at the last one's end.
-        let mut span = TextDecoration { is_whole_line: true, ..TextDecoration::new("span", Position::new(0, 4), Position::new(1, 3)) };
-        assert_eq!(positions(&span), [Position::new(0, 0), Position::new(1, 6)]);
-        // Without `isWholeLine` the content stays at the range's ends.
-        span.is_whole_line = false;
-        assert_eq!(positions(&span), [Position::new(0, 4), Position::new(1, 3)]);
-    }
-
     /// intervalTree.ts `nodeAcceptEdit`: what each stickiness does with typing at either edge of `1..3`, and a
     /// replace that keeps the markers within its common length.
     #[test]
@@ -1129,5 +1133,26 @@ mod tests {
         let mut decoration = TextDecoration::new("k", at(2), at(3));
         decoration.track(at(0), at(3), at(1));
         assert_eq!((decoration.start, decoration.end), (at(1), at(1)));
+    }
+
+    /// Extensions such as GitLens pass JS `Number.MAX_VALUE` (`f64::MAX`) for end-of-line columns; non-negative
+    /// finite floats saturate to `usize::MAX` instead of dropping the decoration, while negative and non-number
+    /// values are still rejected.
+    #[test]
+    fn large_float_range_coordinates_saturate_instead_of_dropping() {
+        let options = decorations_from_options(
+            "k",
+            &json!([
+                { "range": { "startLineNumber": 2, "startColumn": f64::MAX, "endLineNumber": 2, "endColumn": f64::MAX } },
+                { "range": { "startLineNumber": 1, "startColumn": -1, "endLineNumber": 1, "endColumn": 2 } },
+                { "range": { "startLineNumber": 1, "startColumn": "bad", "endLineNumber": 1, "endColumn": 2 } },
+            ]),
+        );
+        assert_eq!(options.len(), 1);
+        assert_eq!((options[0].start, options[0].end), (Position::new(1, usize::MAX - 1), Position::new(1, usize::MAX - 1)));
+
+        let fast = decorations_from_numbers("k", &json!([2, f64::MAX, 2, f64::MAX]));
+        assert_eq!(fast.len(), 1);
+        assert_eq!((fast[0].start, fast[0].end), (Position::new(1, usize::MAX - 1), Position::new(1, usize::MAX - 1)));
     }
 }

@@ -190,7 +190,7 @@ impl Workbench {
         let document = editor.document();
         let mut injections = Vec::new();
         for (index, decoration) in editor.text_decorations.iter().enumerate() {
-            for side in 0..2 {
+            for side in [0, 1] {
                 let position = decoration.content_position(side, &document.lines);
                 let Some(mut content) = self.decoration_content_style(decoration, side) else { continue };
                 // The view line's `nowrap` drops collapsible spaces at its start and end; an `inline-block` content is
