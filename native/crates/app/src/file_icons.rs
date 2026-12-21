@@ -280,10 +280,11 @@ impl Associations {
     }
 }
 
-/// getIconClasses.ts `fileIconDirectoryRegex`: the last segment and the one before it, if any.
+/// getIconClasses.ts `fileIconDirectoryRegex`: the last segment and the one before it, if any. The path is native, so
+/// on Windows `\` separates segments too.
 fn name_and_parent(path: &str) -> (&str, Option<&str>) {
-    match path.rsplit_once('/') {
-        Some((dir, name)) => (name, dir.rsplit('/').next().filter(|parent| !parent.is_empty())),
+    match path.rsplit_once(std::path::is_separator) {
+        Some((dir, name)) => (name, dir.rsplit(std::path::is_separator).next().filter(|parent| !parent.is_empty())),
         None => (path, None),
     }
 }
@@ -479,9 +480,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn keys_with_a_parent_folder_match_inside_that_folder_only() {
-        let map = |entries: &[(&str, &str)]| entries.iter().map(|(key, id)| (key.to_string(), id.to_string())).collect();
+    fn parent_folder_theme() -> FileIconTheme {
+        let map =|entries: &[(&str, &str)]| entries.iter().map(|(key, id)| (key.to_string(), id.to_string())).collect();
         let base = Associations {
             file_names: map(&[("package.json", "_json"), ("app/package.json", "_app_json")]),
             file_extensions: map(&[("ts", "_ts"), ("test/ts", "_test_ts")]),
@@ -492,7 +492,12 @@ mod tests {
             .into_iter()
             .map(|id| (id.to_string(), IconDefinition { outline: None, image: None, mask: None, color: None }))
             .collect();
-        let theme = FileIconTheme { id: String::new(), base, light: Associations::default(), high_contrast: Associations::default(), definitions, font_scale: 1.5, uses_current_color: false };
+        FileIconTheme { id: String::new(), base, light: Associations::default(), high_contrast: Associations::default(), definitions, font_scale: 1.5, uses_current_color: false }
+    }
+
+    #[test]
+    fn keys_with_a_parent_folder_match_inside_that_folder_only() {
+        let theme = parent_folder_theme();
         assert_eq!(theme.definition_id("/w/package.json", "json", ThemeKind::Dark), Some("_json"));
         assert_eq!(theme.definition_id("/w/app/package.json", "json", ThemeKind::Dark), Some("_app_json"));
         assert_eq!(theme.definition_id("/w/app/nested/package.json", "json", ThemeKind::Dark), Some("_json"));
@@ -501,5 +506,19 @@ mod tests {
         let folder = |path, is_root| theme.folder_definition_id(FolderIcon { path: Path::new(path), is_root, expanded: false }, ThemeKind::Dark);
         assert_eq!(folder("/w/packages/src", false), Some("_pkg_src"));
         assert_eq!(folder("/w/src", false), Some("_src"));
+    }
+
+    /// The views pass native paths (`C:\w\packages\src` on Windows) where getIconClasses.ts reads a URI path: the
+    /// name and parent folder come from either separator the platform has.
+    #[test]
+    fn native_paths_match_names_and_parent_folders() {
+        let theme = parent_folder_theme();
+        let path = |parts: &[&str]| PathBuf::from_iter(parts);
+        let file = |parts: &[&str]| theme.definition_id(&path(parts).to_string_lossy().to_lowercase(), "json", ThemeKind::Dark);
+        assert_eq!(file(&["w", "package.json"]), Some("_json"));
+        assert_eq!(file(&["w", "app", "package.json"]), Some("_app_json"));
+        let folder = |parts: &[&str]| theme.folder_definition_id(FolderIcon { path: &path(parts), is_root: false, expanded: false }, ThemeKind::Dark);
+        assert_eq!(folder(&["w", "packages", "src"]), Some("_pkg_src"));
+        assert_eq!(folder(&["w", "src"]), Some("_src"));
     }
 }
