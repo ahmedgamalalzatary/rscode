@@ -481,7 +481,7 @@ mod tests {
     }
 
     fn parent_folder_theme() -> FileIconTheme {
-        let map =|entries: &[(&str, &str)]| entries.iter().map(|(key, id)| (key.to_string(), id.to_string())).collect();
+        let map = |entries: &[(&str, &str)]| entries.iter().map(|(key, id)| (key.to_string(), id.to_string())).collect();
         let base = Associations {
             file_names: map(&[("package.json", "_json"), ("app/package.json", "_app_json")]),
             file_extensions: map(&[("ts", "_ts"), ("test/ts", "_test_ts")]),
