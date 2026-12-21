@@ -18,17 +18,10 @@ use crate::menus::{Entry, MenuAction, MenuId, MenuItem, compare_menu_items, menu
 use crate::nls::{localize_args, localize_key};
 
 /// `PersistedMenuHideState._key`, in `StorageScope.PROFILE`: the ids by menu whose state is not their default.
-const HIDDEN_COMMANDS_KEY: &str = "menu.hiddenCommands";
+pub(super) const HIDDEN_COMMANDS_KEY: &str = "menu.hiddenCommands";
 
 /// The items registered with `isHiddenByDefault` (scmViewPane.ts).
 const HIDDEN_BY_DEFAULT: [(MenuId, &str); 2] = [(MenuId::ScmTitle, "workbench.scm.action.setListViewModeNavigation"), (MenuId::ScmTitle, "workbench.scm.action.setTreeViewModeNavigation")];
-
-/// `PersistedMenuHideState._data`, parsed again only when the stored text changes.
-#[derive(Default)]
-pub(super) struct HiddenCommands {
-    raw: String,
-    data: Map<String, Value>,
-}
 
 /// `MenuId.id` of the menus whose toolbar hides items; the other toolbars do not draw a hidden item's menu yet.
 fn hideable_menu(menu: MenuId) -> Option<&'static str> {
@@ -81,44 +74,37 @@ impl Workbench {
         }
     }
 
-    /// Calls `read` with the stored `_data`.
-    fn with_hidden_commands<T>(&self, read: impl FnOnce(&Map<String, Value>) -> T) -> T {
-        let mut hidden = self.hidden_commands.borrow_mut();
-        let storage = self.profile_storage.lock().unwrap();
-        let raw = storage.get(HIDDEN_COMMANDS_KEY).unwrap_or_default();
-        if hidden.raw != raw {
-            // As upstream, text that does not parse hides nothing.
-            hidden.data = serde_json::from_str(raw).unwrap_or_default();
-            hidden.raw = raw.to_owned();
-        }
-        read(&hidden.data)
+    /// Reads `_data` from the profile's storage. The toolbars draw from this copy: the extension host holds the
+    /// storage's lock while it writes the file.
+    pub(super) fn load_hidden_commands(&mut self) {
+        // As upstream, text that does not parse hides nothing.
+        let data = self.profile_storage.lock().unwrap().get(HIDDEN_COMMANDS_KEY).and_then(|raw| serde_json::from_str(raw).ok());
+        self.hidden_commands = data.unwrap_or_default();
     }
 
     /// `PersistedMenuHideState.isHidden`.
     pub(super) fn is_menu_item_hidden(&self, item: &MenuItem) -> bool {
         let Some(menu) = hideable_menu(item.menu) else { return false };
         let Some(id) = self.menu_item_id(item) else { return false };
-        self.with_hidden_commands(|data| lists(data, menu, &id)) != hidden_by_default(item.menu, &id)
+        lists(&self.hidden_commands, menu, &id) != hidden_by_default(item.menu, &id)
     }
 
     fn set_menu_item_hidden(&mut self, menu: MenuId, id: &str, hidden: bool, cx: &mut Context<Self>) {
         let Some(menu_id) = hideable_menu(menu) else { return };
-        let mut data = self.with_hidden_commands(Clone::clone);
-        update_hidden(&mut data, menu_id, id, hidden, hidden_by_default(menu, id));
-        self.store_hidden_commands(data, cx);
+        update_hidden(&mut self.hidden_commands, menu_id, id, hidden, hidden_by_default(menu, id));
+        self.store_hidden_commands(cx);
     }
 
     /// `PersistedMenuHideState.reset` of one menu.
     fn reset_hidden_menu_items(&mut self, menu: MenuId, cx: &mut Context<Self>) {
         let Some(menu_id) = hideable_menu(menu) else { return };
-        let mut data = self.with_hidden_commands(Clone::clone);
-        data.remove(menu_id);
-        self.store_hidden_commands(data, cx);
+        self.hidden_commands.remove(menu_id);
+        self.store_hidden_commands(cx);
     }
 
     /// `PersistedMenuHideState._persist`, which the other windows of the profile follow.
-    fn store_hidden_commands(&mut self, data: Map<String, Value>, cx: &mut Context<Self>) {
-        let value = Value::Object(data).to_string();
+    fn store_hidden_commands(&mut self, cx: &mut Context<Self>) {
+        let value = json!(self.hidden_commands).to_string();
         self.profile_storage.lock().unwrap().set(HIDDEN_COMMANDS_KEY, value.clone());
         let storage = self.profile_storage.clone();
         cx.defer(move |cx| super::activity_bar_menu::follow_profile_storage_write(&storage, HIDDEN_COMMANDS_KEY, value, cx));

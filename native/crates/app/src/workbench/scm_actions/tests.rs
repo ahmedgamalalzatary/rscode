@@ -269,6 +269,7 @@ fn a_title_action_is_hidden_into_more_actions_and_reset(cx: &mut TestAppContext)
     cx.simulate_resize(size(px(1024.), px(768.)));
     request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
     workbench.update_in(cx, |workbench, window, cx| {
+        workbench.command_icons = crate::menus::command_icons(&[]);
         for (order, id, title, icon) in [(1., "test.beaker", "Beaker", "beaker"), (2., "test.rocket", "Rocket", "rocket")] {
             let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
             workbench.menus.push(MenuItem { menu: MenuId::ScmTitle, entry, title: title.into(), group: "navigation".into(), order, when: None });
@@ -314,7 +315,11 @@ fn a_title_action_is_hidden_into_more_actions_and_reset(cx: &mut TestAppContext)
     };
     let stored = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("menu.hiddenCommands").map(str::to_owned));
 
+    // View as Tree's icon.
+    let tree_drawn = |cx: &mut VisualTestContext| cx.debug_bounds("codicon-list-flat").is_some();
+
     assert_eq!(drawn(cx), [true, true]);
+    assert!(!tree_drawn(cx));
     assert_eq!(more(cx), ["View as Tree", "-", "Views >", "-", "View & Sort >"], "View as Tree is hidden by default");
     assert_eq!(context_menu(cx, "codicon-beaker"), ["Configure Keybinding", "Hide 'Beaker'", "-", "View as Tree", "* Beaker", "* Rocket"]);
     run(cx, "hide/SCMTitle/test.beaker");
@@ -325,10 +330,12 @@ fn a_title_action_is_hidden_into_more_actions_and_reset(cx: &mut TestAppContext)
     assert_eq!(context_menu(cx, "codicon-rocket"), ["Configure Keybinding", "Hide 'Rocket'", "-", "View as Tree", "Beaker", "* Rocket", "-", "Reset Menu"]);
     run(cx, "toggle/SCMTitle/workbench.scm.action.setTreeViewModeNavigation");
     assert_eq!(drawn(cx), [false, true]);
-    assert_eq!(more(cx), ["Beaker", "-", "Views >", "-", "View & Sort >"], "an action hidden by default shows once toggled");
+    assert!(tree_drawn(cx), "an action hidden by default shows once toggled");
+    assert_eq!(more(cx), ["Beaker", "-", "Views >", "-", "View & Sort >"]);
     context_menu(cx, "codicon-rocket");
     run(cx, "resetThisMenu");
     assert_eq!(drawn(cx), [true, true]);
+    assert!(!tree_drawn(cx));
     assert_eq!(more(cx), ["View as Tree", "-", "Views >", "-", "View & Sort >"]);
     assert_eq!(stored(cx).as_deref(), Some("{}"));
 }

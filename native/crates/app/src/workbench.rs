@@ -586,7 +586,8 @@ pub struct Workbench {
     pub submenu_icons: HashMap<crate::menus::MenuId, crate::menus::CommandIcon>,
     /// `MenuId.id` of the contributed submenus, which a toolbar hides them by.
     pub submenu_ids: HashMap<crate::menus::MenuId, String>,
-    hidden_commands: std::cell::RefCell<menu_hide::HiddenCommands>,
+    /// `PersistedMenuHideState._data`: the toolbar items by menu whose hidden state is not their default.
+    hidden_commands: serde_json::Map<String, Value>,
     webview_views: webview_views::WebviewViews,
     pub extensions_viewlet: extensions_view::ExtensionsViewlet,
     pub extension_editors: Vec<extension_editor::ExtensionEditor>,
@@ -1333,13 +1334,14 @@ impl Workbench {
     }
 
     /// Switches to the profile's and the application's storage and reads the command history, the quick input
-    /// position and the notification filters from them.
+    /// position, the notification filters and the hidden toolbar items from them.
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
         self.load_command_history();
         self.load_quick_input_view_state();
         self.load_notification_filters();
+        self.load_hidden_commands();
         self.leave_moved_side_bar_container();
     }
 

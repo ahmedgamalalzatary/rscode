@@ -781,6 +781,9 @@ pub(super) fn follow_profile_storage_write(storage: &Arc<Mutex<Storage>>, key: &
             if other.path() == Some(path.as_path()) {
                 other.take_written(key, value.clone());
                 drop(other);
+                if key == super::menu_hide::HIDDEN_COMMANDS_KEY {
+                    workbench.load_hidden_commands();
+                }
                 cx.notify();
             }
         });
