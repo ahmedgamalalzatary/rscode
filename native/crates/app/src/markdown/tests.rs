@@ -41,6 +41,20 @@ fn the_parts_of_a_link_share_its_target() {
     assert_eq!(targets.len(), 1);
 }
 
+/// An icon keeps its link alone: a copy of the style around it would repeat the color, of any length, per icon.
+#[test]
+fn a_links_icon_does_not_copy_the_style_around_it() {
+    let value = "<span style=\"color:#ff0000;background-color:#00ff00;\">[$(a) **one** $(b)](https://example.com)</span>";
+    let parsed = parse(&MarkdownString { value, is_trusted: &Value::Null, support_theme_icons: true, support_html: true });
+    let inline = paragraph(&parsed[0]);
+    assert!(inline.spans.iter().all(|span| span.html.color.as_deref() == Some("#ff0000")), "{inline:?}");
+    assert_eq!(inline.icon_links.len(), 2);
+    for (_, span) in &inline.icon_links {
+        assert_eq!((span.link.as_deref(), span.link_index), (Some("https://example.com"), 1));
+        assert_eq!(span.html, HtmlStyle::default());
+    }
+}
+
 #[test]
 fn drops_untrusted_command_links_and_html() {
     let parsed = blocks("[run](command:foo.bar) [web](https://example.com) <b>x</b>");

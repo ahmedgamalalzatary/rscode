@@ -355,7 +355,7 @@ impl Builder<'_, '_> {
             if let Some(icon) = icon {
                 if span.link.is_some() {
                     let at = inline.text.len();
-                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, ..span.clone() }));
+                    inline.icon_links.push((inline.icons.len(), Span { range: at..at, link: span.link.clone(), link_index: span.link_index, ..Span::default() }));
                 }
                 inline.icons.push((inline.text.len(), icon.to_owned()));
             }
