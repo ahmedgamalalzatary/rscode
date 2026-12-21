@@ -1053,6 +1053,8 @@ impl Workbench {
     /// becomes active after.
     pub(super) fn create_contributed_terminal(&mut self, profile: ContributedProfile, location: Value, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let activation = self.host.activate_by_event(&format!("onTerminalProfile:{}", profile.id));
+        // TerminalLocation.Editor, or `{ viewColumn }`
+        let in_editor = location == 2 || !location["viewColumn"].is_null();
         // An undefined option is no key over the RPC.
         let mut options = json!({ "location": location });
         for (key, value) in [("icon", profile.icon.clone()), ("color", profile.color.clone()), ("cwd", cwd.map(|cwd| cwd.to_string_lossy().into_owned()))] {
@@ -1079,7 +1081,13 @@ impl Workbench {
                     return;
                 }
                 if let Some(&last) = workbench.terminal_view.group_instances().concat().last() {
-                    workbench.terminal_view.set_active(last);
+                    // The panel and the editors share a focus handle: `set_active` would send the keys of the terminal
+                    // editor to the panel.
+                    if in_editor {
+                        workbench.terminal_view.select_panel_instance(last);
+                    } else {
+                        workbench.terminal_view.set_active(last);
+                    }
                     cx.notify();
                 }
             });
