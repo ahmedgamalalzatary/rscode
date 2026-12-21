@@ -197,7 +197,11 @@ impl Workbench {
     /// (hoverWidget.css `.codicon { color: inherit }`), opens the link on a click and shows its focus outline.
     fn markdown_icon(&self, id: &str, inline: &Inline, index: usize, size: f32, foreground: Rgba, style: MarkdownStyle, cx: &mut Context<Self>) -> AnyElement {
         let name = &inline.icons[index].1;
-        let link = inline.icon_links.iter().find(|(icon, _)| *icon == index).and_then(|(_, span)| Some((span.link.clone()?, span.focused)));
+        // `icon_links` is in the order of `icons`.
+        let link = inline.icon_links.binary_search_by_key(&index, |(icon, _)| *icon).ok().and_then(|at| {
+            let span = &inline.icon_links[at].1;
+            Some((span.link.clone()?, span.focused))
+        });
         let Some((target, focused)) = link else { return self.icon(name, size, size, foreground).into_any_element() };
         let handler = style.action_handler;
         let open = move |workbench: &mut Workbench, middle: bool, window: &mut Window, cx: &mut Context<Self>| match handler {
