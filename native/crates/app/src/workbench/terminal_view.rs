@@ -843,11 +843,11 @@ impl Workbench {
     /// and a canceled pick creates no terminal.
     fn create_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() else {
-            return self.create_terminal(None, false, window, cx);
+            return self.create_terminal_at_default_location(None, window, cx);
         };
         let pairs = shrink_workspace_folder_cwd_pairs(workspace.folders.iter().filter_map(|folder| self.workspace_folder_cwd(folder)).collect());
         if let [pair] = pairs.as_slice() {
-            return self.create_terminal_in(pair.cwd.clone(), window, cx);
+            return self.create_terminal_at_default_location(Some(pair.cwd.clone()), window, cx);
         }
         let mut entries = Vec::new();
         for (index, pair) in pairs.iter().enumerate() {
@@ -867,9 +867,22 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(index))) = picked.await else { return };
             let Some(pair) = index.as_u64().and_then(|index| pairs.into_iter().nth(index as usize)) else { return };
-            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.create_terminal_in(pair.cwd, window, cx));
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.create_terminal_at_default_location(Some(pair.cwd), window, cx));
         })
         .detach();
+    }
+
+    /// `createTerminal({ location: defaultLocation, cwd })`: terminalConfigurationService.ts `defaultLocation`, an
+    /// editor for `terminal.integrated.defaultLocation: "editor"`, else the panel.
+    fn create_terminal_at_default_location(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setting("terminal.integrated.defaultLocation") != "editor" {
+            return self.create_terminal_with_cwd(None, false, cwd, window, cx);
+        }
+        match self.contributed_default_profile() {
+            // TerminalLocation.Editor
+            Some(contributed) => self.create_contributed_terminal(contributed, json!(2), cwd, window, cx),
+            None => self.create_terminal_editor_in(None, cwd, super::terminal_editor::EditorTarget::Active, window, cx),
+        }
     }
 
     /// terminalActions.ts `resolveWorkspaceFolderCwd`: `terminal.integrated.cwd` of the folder's resource, its variables
