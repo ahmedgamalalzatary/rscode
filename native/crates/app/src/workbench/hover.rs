@@ -1019,7 +1019,7 @@ fn wrapped_lines(text: &str, window: &Window) -> usize {
 fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
     let HoverContent::Markdown(markdown) = &shown.target.content else { return Vec::new() };
     let mut blocks = markdown_blocks(markdown);
-    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect()
+    link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)).collect()
 }
 
 /// The hover's `IMarkdownString`s: the one, or the non-empty sections of an array.

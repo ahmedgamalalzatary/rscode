@@ -552,7 +552,7 @@ fn adjacent_links_to_one_href_are_two_links() {
 fn a_links_icon_belongs_to_its_tab_stop() {
     let markdown = serde_json::json!({ "value": "[$(a) one](command:x) [$(copy)](command:y) $(b) [two](command:z) [$(c)](command:untrusted)", "supportThemeIcons": true, "isTrusted": { "enabledCommands": ["x", "y", "z"] } });
     let mut blocks = super::markdown_blocks(&markdown);
-    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans.len(), spans[0].link.clone().unwrap())).collect();
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans.len(), spans[0].link.as_deref().unwrap().to_owned())).collect();
     assert_eq!(links, [(2, "command:x".to_owned()), (1, "command:y".to_owned()), (1, "command:z".to_owned())]);
 }
 
@@ -1046,7 +1046,7 @@ fn each_markdown_section_keeps_its_own_trust() {
         { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } },
     ]);
     let mut blocks = super::markdown_blocks(&markdown);
-    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans[0].link_index, spans[0].link.clone())).collect();
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans[0].link_index, spans[0].link.as_deref().map(str::to_owned))).collect();
     assert_eq!(links, [(1, Some("https://example.com".to_owned())), (2, Some("command:git.viewCommit".to_owned()))]);
     assert_eq!(super::markdown_value(&markdown), "[spoof](command:git.viewCommit) [site](https://example.com)\n\n[abc1234](command:git.viewCommit)");
 }
@@ -1063,7 +1063,7 @@ fn a_git_history_item_tooltip_keeps_its_stats_and_commands() {
     let mut blocks = super::markdown_blocks(&markdown);
     let text = crate::markdown::plain_text(&blocks);
     assert!(text.contains("Ana, 2 days ago (December 9, 2026 at 6:00 PM)") && text.contains("3 files changed,\u{a0}12 insertions(+),\u{a0}4 deletions(-)"), "{text:?}");
-    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect();
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.as_deref().map(str::to_owned)).collect();
     assert_eq!(links, ["mailto:ana@example.com", "command:git.viewCommit?%5B%5D", "command:git.copyContentToClipboard?%22abc1234%22", "https://github.com/o/r/commit/abc1234"]);
 }
 

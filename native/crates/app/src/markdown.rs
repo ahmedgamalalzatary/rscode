@@ -2,6 +2,7 @@
 //! marked) into the blocks and styled text the views draw.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
@@ -41,8 +42,8 @@ pub struct Span {
     pub italic: bool,
     pub strike: bool,
     pub code: bool,
-    /// The link target, kept only where `isLinkAllowed` lets it through.
-    pub link: Option<String>,
+    /// The link target, kept only where `isLinkAllowed` lets it through. The spans and icons of a link share it.
+    pub link: Option<Arc<str>>,
     /// Which `<a>` of the markdown the span belongs to, counted from 1; 0 outside links.
     pub link_index: usize,
     /// The link has the keyboard focus (`a:focus`); the workbench hover sets it, parsing never does.
@@ -172,7 +173,7 @@ enum Style {
     Bold,
     Italic,
     Strike,
-    Link(Option<String>, usize),
+    Link(Option<Arc<str>>, usize),
 }
 
 struct Builder<'a, 'b> {
@@ -379,7 +380,7 @@ impl Builder<'_, '_> {
 
     /// The link checks of `renderMarkdown`: `data:` and `javascript:` links, and `command:` links the string does not
     /// trust, drop to their text.
-    fn allowed_link(&self, href: &str) -> Option<String> {
+    fn allowed_link(&self, href: &str) -> Option<Arc<str>> {
         let lower = href.to_ascii_lowercase();
         if href.is_empty() || lower.starts_with("data:") || lower.contains("javascript:") {
             return None;
@@ -391,7 +392,7 @@ impl Builder<'_, '_> {
                 return None;
             }
         }
-        Some(href.to_owned())
+        Some(href.into())
     }
 }
 

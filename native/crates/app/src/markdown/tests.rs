@@ -30,6 +30,17 @@ fn tight_list_items_keep_one_paragraph() {
     assert_eq!(paragraph(&items[0][0]).text, "one two");
 }
 
+/// Every part of a link holds the one copy of its target, as each icon is a part.
+#[test]
+fn the_parts_of_a_link_share_its_target() {
+    let parsed = parse(&MarkdownString { value: "[$(a) one **two** $(b)$(c)](https://example.com)", is_trusted: &Value::Null, support_theme_icons: true, support_html: false });
+    let inline = paragraph(&parsed[0]);
+    assert_eq!((inline.spans.len(), inline.icon_links.len()), (3, 3), "{inline:?}");
+    let parts = inline.spans.iter().chain(inline.icon_links.iter().map(|(_, span)| span));
+    let targets: std::collections::HashSet<_> = parts.map(|span| span.link.as_deref().unwrap().as_ptr()).collect();
+    assert_eq!(targets.len(), 1);
+}
+
 #[test]
 fn drops_untrusted_command_links_and_html() {
     let parsed = blocks("[run](command:foo.bar) [web](https://example.com) <b>x</b>");

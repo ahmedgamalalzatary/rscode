@@ -318,7 +318,7 @@ impl Workbench {
             runs.push(run(inline.text.len() - offset, None));
         }
         let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
-        let targets: Vec<String> = links.into_iter().map(|(_, target)| target).collect();
+        let targets: Vec<_> = links.into_iter().map(|(_, target)| target).collect();
         let text = StyledText::new(inline.text.clone()).with_runs(runs);
         let layout = text.layout().clone();
         let selection = style.selectable.then(|| self.selectable_text(MARKDOWN_TEXTS, &layout, inline.text.clone().into(), if joined { "" } else { "\n\n" }));

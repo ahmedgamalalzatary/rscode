@@ -436,7 +436,7 @@ impl Workbench {
             runs.push(plain(inline.text.len() - offset));
         }
         let ranges: Vec<_> = links.iter().map(|(range, _)| range.clone()).collect();
-        let targets: Vec<String> = links.into_iter().map(|(_, target)| target).collect();
+        let targets: Vec<_> = links.into_iter().map(|(_, target)| target).collect();
         let workbench = cx.entity().downgrade();
         InteractiveText::new(id.to_owned(), StyledText::new(inline.text.clone()).with_runs(runs)).on_click(ranges, move |index, window, cx| {
             let target = targets[index].clone();
