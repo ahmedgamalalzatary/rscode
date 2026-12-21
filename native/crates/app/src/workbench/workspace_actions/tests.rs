@@ -364,7 +364,9 @@ fn an_opened_or_recent_folder_with_a_trailing_separator_is_sanitized(cx: &mut Te
     }
     assert_eq!(window_folders(cx).len(), 2, "one window on the folder");
     let recent = json!({ "folderUri": crate::uri::Uri::file(&dir.join("project").join("").to_string_lossy()).to_string(false) });
-    assert_eq!(super::recent_openable(&recent).path().as_os_str(), dir.join("project").as_os_str());
+    // The `fsPath` of the stored URI: Windows reads the drive letter back in lower case (windows_state.rs `scratch`).
+    let stored = PathBuf::from(crate::uri::Uri::file(&dir.join("project").to_string_lossy()).fs_path());
+    assert_eq!(super::recent_openable(&recent).path().as_os_str(), stored.as_os_str());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -402,4 +404,54 @@ fn ctrl_r_again_in_open_recent_moves_on_and_releasing_ctrl_accepts(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(focused(&workbench, cx), None, "releasing Ctrl accepts");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// workspacesHistoryMainService.ts `macOSRecentDocumentsUpdater`: 800 ms after a change the Dock's recent documents
+/// (App Exposé, the Dock menu) are the existing folders after the files; Clear Recently Opened empties them.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_dock_follows_the_recently_opened_list_after_800_ms(cx: &mut TestAppContext) {
+    use crate::recently_opened::{Kind, add, clear, entry};
+    let (dir, workbench, cx) = workbench_with("dock", "{}", cx);
+    let (project, file) = (dir.join("project"), dir.join("project/a.txt"));
+    let change = |cx: &mut VisualTestContext, edit: &dyn Fn(&mut storage::Storage)| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            edit(&mut workbench.shared_storage.lock().unwrap());
+            workbench.recently_opened_changed(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let dock = |cx: &mut VisualTestContext| cx.read(|cx| cx.try_global::<super::DockDocuments>().and_then(|dock| dock.sent.clone()));
+    change(cx, &|shared| add(shared, vec![entry(Kind::Folder, &dir.join("gone"), None), entry(Kind::Folder, &project, None), entry(Kind::File, &file, None)]));
+    cx.executor().advance_clock(std::time::Duration::from_millis(799));
+    cx.run_until_parked();
+    assert_eq!(dock(cx), None, "not before the delay");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(dock(cx), Some(vec![(file, false), (project, true)]));
+    change(cx, &|shared| clear(shared));
+    cx.executor().advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    assert_eq!(dock(cx), Some(vec![]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// labels.ts `splitRecentLabel`: the Welcome page's Recent list and Open Recent show a Windows path's name with its
+/// parent beside it (win32 `basename` and `dirname`), not the whole path followed by `.`.
+#[test]
+fn recent_labels_split_into_name_and_parent_like_labels_ts() {
+    let split = |label: &str| super::split_recent_label(label);
+    let pair = |name: &str, parent: &str| (name.to_string(), parent.to_string());
+    // Windows paths take win32 `basename`/`dirname`: no "." parent after the whole path.
+    assert_eq!(split(r"D:\work\src\app"), pair("app", r"D:\work\src"));
+    assert_eq!(split(r"D:\work"), pair("work", r"D:\"));
+    assert_eq!(split(r"C:\"), pair(r"C:\", ""));
+    assert_eq!(split(r"C:\a\b\"), pair("b", r"C:\a"));
+    assert_eq!(split(r"\\server\share\dir"), pair("dir", r"\\server\share\"));
+    assert_eq!(split(r"D:\a\b (Workspace)"), pair("b (Workspace)", r"D:\a"));
+    assert_eq!(split("/home/u/project"), pair("project", "/home/u"));
+    assert_eq!(split("/project/"), pair("project", "/"));
+    assert_eq!(split("/"), pair("/", ""));
+    assert_eq!(split("project"), pair("project", "."));
+    assert_eq!(split("/home/u/project [SSH: host]"), pair("project [SSH: host]", "/home/u"));
 }
