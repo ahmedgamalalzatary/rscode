@@ -1071,7 +1071,10 @@ fn a_contributed_editor_keeps_the_keys(cx: &mut TestAppContext) {
     });
     let _ = create.reply.expect("a call").send(Ok(serde_json::Value::Null));
     cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.terminal_view.active_instance_id(), Some(editor), "keys go to the new terminal"));
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.terminal_view.active_instance_id(), Some(editor), "keys go to the new terminal");
+        assert!(workbench.terminal_view.focus.is_focused(window), "the new terminal holds the focus");
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 
