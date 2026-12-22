@@ -1014,9 +1014,12 @@ impl Workbench {
 
     /// The rest of `executeNotebookCells` once the kernel is resolved; without one the executions complete.
     fn run_cells_on_kernel(&mut self, key: &str, started: Vec<u64>, cx: &mut Context<Self>) -> Outcome {
-        let Some(model) = self.host.notebooks.model(key) else { return Outcome::done() };
-        let (view_type, uri) = (model.view_type.clone(), model.uri.clone());
-        let Some(kernel) = self.host.notebooks.kernels.resolve(&view_type, key).cloned() else {
+        // The notebook can close while its kernel is picked; its cells must run again once it reopens.
+        let resolved = self.host.notebooks.model(key).map(|model| (model.view_type.clone(), model.uri.clone())).and_then(|(view_type, uri)| {
+            let kernel = self.host.notebooks.kernels.resolve(&view_type, key).cloned()?;
+            Some((view_type, uri, kernel))
+        });
+        let Some((view_type, uri, kernel)) = resolved else {
             for handle in started {
                 self.complete_cell_execution(key, handle, &json!({}), cx);
             }

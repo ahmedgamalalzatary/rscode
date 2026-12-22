@@ -1041,6 +1041,36 @@ fn a_slow_update_of_the_kernel_picker_shows_progress(cx: &mut TestAppContext) {
     assert!(!progress(cx));
 }
 
+/// `executeNotebookCells` completes its cell executions when no kernel resolves, also when the notebook closed while a
+/// source action ran: the cells of the reopened notebook run again.
+#[gpui::test]
+fn a_notebook_closed_while_its_kernel_is_picked_frees_its_cells(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let (sender, pending) = futures::channel::oneshot::channel();
+    let pending = std::cell::RefCell::new(Some(pending));
+    workbench.update(cx, |workbench, _| workbench.commands.register("jupyter.pick", move |_, _, _, _| crate::commands::Outcome::Pending(pending.borrow_mut().take().unwrap())));
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    receiver.try_iter().for_each(drop);
+    let (key, handle) = workbench.read_with(cx, |workbench, _| {
+        let model = &workbench.host.notebooks.models[0];
+        (model.uri_string(), model.cells[0].handle)
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_notebook_cells(&key, vec![handle], window, cx)));
+    cx.run_until_parked();
+    provide_kernel_sources(&receiver, json!([{ "label": "Python Environments...", "command": { "id": "jupyter.pick", "title": "" } }]), cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let waits = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.kernels.state(&key, handle).is_some());
+    assert!(waits(cx), "the cell waits for the kernel");
+
+    workbench.update(cx, |workbench, _| workbench.host.notebooks.models[0].dirty = false);
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models.is_empty()), "the notebook is released");
+    sender.send(Ok(json!(null))).unwrap();
+    cx.run_until_parked();
+    assert!(!waits(cx));
+}
+
 /// A picker that closes cancels its unanswered requests, and an answer to them never reaches the next picker.
 #[gpui::test]
 fn a_closed_kernel_picker_drops_its_requests(cx: &mut TestAppContext) {
