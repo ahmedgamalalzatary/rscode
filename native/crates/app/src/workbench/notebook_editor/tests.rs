@@ -950,6 +950,61 @@ fn a_kernel_source_action_without_a_kernel_shows_the_sources_again(cx: &mut Test
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().title.clone()).as_deref(), Some("Select Another Kernel"));
 }
 
+/// `displaySelectAnotherQuickPick(editor, false)`: the sources show again for the notebook the action ran for, also when
+/// another one became active meanwhile.
+#[gpui::test]
+fn the_kernel_sources_show_again_for_the_notebook_of_the_action(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let (sender, pending) = futures::channel::oneshot::channel();
+    let pending = std::cell::RefCell::new(Some(pending));
+    workbench.update(cx, |workbench, _| workbench.commands.register("jupyter.pick", move |_, _, _, _| crate::commands::Outcome::Pending(pending.borrow_mut().take().unwrap())));
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([4, 4, "other-notebook"]), cx);
+    let actions = json!([{ "label": "Python Environments...", "command": { "id": "jupyter.pick", "title": "" } }]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    provide_kernel_sources(&receiver, actions.clone(), cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        let uri = json!({ "scheme": "untitled", "authority": "", "path": "Untitled-2.other", "query": "", "fragment": "" });
+        let key = crate::notebook::uri_string(&uri);
+        workbench.host.notebooks.held.push(key.clone());
+        workbench.add_notebook(uri, "other-notebook", &json!({ "cells": [], "metadata": {} }), false, cx);
+        workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+        workbench.host.notebooks.held.clear();
+        assert_eq!(workbench.active_notebook_editor().map(|editor| editor.notebook.clone()), Some(key));
+    });
+    cx.run_until_parked();
+    sender.send(Ok(json!(null))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(provide_kernel_sources(&receiver, actions, cx), [json!(3)], "the provider of the first notebook's type");
+}
+
+/// A picker that closes cancels its unanswered requests, and an answer to them never reaches the next picker.
+#[gpui::test]
+fn a_closed_kernel_picker_drops_its_requests(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    receiver.try_iter().for_each(drop);
+    let open = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    open(cx);
+    let old = receiver.try_iter().find(|message| message.method == "$provideKernelSourceActions").expect("the provider is asked").reply.unwrap();
+    assert!(!old.is_canceled());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(old.is_canceled(), "closing cancels the request");
+    open(cx);
+    provide_kernel_sources(&receiver, json!([{ "label": "New", "command": { "id": "a", "title": "" } }]), cx);
+    let _ = old.send(Ok(json!([{ "label": "Old", "command": { "id": "a", "title": "" } }])));
+    cx.run_until_parked();
+    assert_eq!(picker_labels(&workbench, cx), ["New"]);
+}
+
 /// `displaySelectAnotherQuickPick` listens to `onDidChangeSourceActions`, `onDidAddKernel` and `onDidRemoveKernel`
 /// (200ms debounce): a provider that registers, changes or goes while the picker shows updates it.
 #[gpui::test]
@@ -975,7 +1030,9 @@ fn the_open_kernel_picker_follows_its_providers(cx: &mut TestAppContext) {
     kernel_request(&workbench, "$emitNotebookKernelSourceActionsChangeEvent", json!([3]), cx);
     wait(cx);
     provide_kernel_sources(&receiver, json!([{ "label": "New", "command": { "id": "a", "title": "" } }]), cx);
-    let _ = calls.into_iter().next().unwrap().reply.unwrap().send(Ok(json!([{ "label": "Old", "command": { "id": "a", "title": "" } }])));
+    let old = calls.into_iter().next().unwrap().reply.unwrap();
+    assert!(old.is_canceled(), "an update cancels the request it replaces");
+    let _ = old.send(Ok(json!([{ "label": "Old", "command": { "id": "a", "title": "" } }])));
     cx.run_until_parked();
     assert_eq!(picker_labels(&workbench, cx), ["New"]);
 
@@ -987,9 +1044,19 @@ fn the_open_kernel_picker_follows_its_providers(cx: &mut TestAppContext) {
     wait(cx);
     assert_eq!(picker_labels(&workbench, cx), recommended);
 
+    // A stopped host takes its providers and their listed actions with it; those of the next host show once it has any.
+    let action = |label: &str| json!([{ "label": label, "command": { "id": "a", "title": "" } }]);
     kernel_request(&workbench, "$addKernelSourceActionProvider", json!([0, 0, "jupyter-notebook"]), cx);
+    wait(cx);
+    provide_kernel_sources(&receiver, action("First host"), cx);
+    assert_eq!(picker_labels(&workbench, cx), ["First host"]);
     workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
-    assert!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.kernels.source_providers.is_empty()), "a stopped host takes its providers with it");
+    cx.run_until_parked();
+    assert_eq!(picker_labels(&workbench, cx), Vec::<String>::new());
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([0, 0, "jupyter-notebook"]), cx);
+    wait(cx);
+    provide_kernel_sources(&receiver, action("Second host"), cx);
+    assert_eq!(picker_labels(&workbench, cx), ["Second host"]);
 }
 
 /// notebookKernelQuickPickStrategy.ts `KernelPickerMRUStrategy`: with no kernel the sources picker recommends

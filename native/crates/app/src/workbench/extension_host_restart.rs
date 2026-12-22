@@ -159,7 +159,7 @@ impl Workbench {
         self.update_scm_graph(cx);
         self.webview_views = Default::default();
         // MainThreadNotebookKernels: a new host numbers its providers from 0 again.
-        self.host.notebooks.kernels.source_providers.clear();
+        self.dispose_kernel_source_providers(cx);
         self.urls.handlers.clear();
         self.urls.openers.clear();
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
