@@ -860,6 +860,138 @@ fn kernel_source_actions_run_from_the_kernel_picker(cx: &mut TestAppContext) {
     assert_eq!(running(cx), Vec::<String>::new());
 }
 
+/// A Jupyter kernel source provider and its rows in the sources picker, for the tests below.
+fn picker_labels(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the picker shows");
+        input.order.iter().map(|row| input.rows[*row].item.label.clone()).collect()
+    })
+}
+
+fn kernel_request(workbench: &gpui::Entity<Workbench>, method: &str, args: serde_json::Value, cx: &mut VisualTestContext) {
+    let args = args.as_array().unwrap().clone();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_notebook_request("MainThreadNotebookKernels", method, &args, window, cx)));
+    cx.run_until_parked();
+}
+
+/// Answers the next `$provideKernelSourceActions` call and returns its arguments.
+fn provide_kernel_sources(receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, actions: serde_json::Value, cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
+    let call = receiver.try_iter().find(|message| message.method == "$provideKernelSourceActions").expect("the provider is asked");
+    let _ = call.reply.expect("a call").send(Ok(actions));
+    cx.run_until_parked();
+    call.args
+}
+
+/// notebookKernelQuickPickStrategy.ts `displaySelectAnotherQuickPick` with a `registerKernelSourceActionProvider`
+/// provider (rscode#1530): its actions with a command are listed, a picked one runs with the notebook, and the Jupyter
+/// kernel whose id the command returns is bound.
+#[gpui::test]
+fn a_kernel_source_provider_s_action_selects_the_kernel_it_returns(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    workbench.update(cx, |workbench, _| {
+        let ran = ran.clone();
+        workbench.commands.register("jupyter.pick", move |_, args, _, _| {
+            ran.borrow_mut().push(args);
+            crate::commands::Outcome::Ready(Ok(json!("py312")))
+        });
+    });
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([4, 4, "other-notebook"]), cx);
+    // Jupyter's own kernels are only reached through its actions.
+    kernel_request(&workbench, "$addKernel", json!([1, { "id": "ms-toolsai.jupyter/py312", "extensionId": { "value": "ms-toolsai.jupyter" }, "notebookType": "jupyter-notebook", "label": "Python 3.12", "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] }]), cx);
+    kernel_request(&workbench, "$addKernel", json!([2, { "id": "ms-toolsai.jupyter/py314", "extensionId": { "value": "ms-toolsai.jupyter" }, "notebookType": "jupyter-notebook", "label": "Python 3.14", "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] }]), cx);
+    receiver.try_iter().for_each(drop);
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(picker_labels(&workbench, cx), Vec::<String>::new());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().busy), "busy until the provider answers");
+    let actions = json!([{ "label": "Python Environments...", "command": { "id": "jupyter.pick", "title": "" } }, { "label": "No command" }]);
+    assert_eq!(provide_kernel_sources(&receiver, actions, cx), [json!(3)], "only the provider of the notebook's type");
+    assert_eq!(picker_labels(&workbench, cx), ["Python Environments..."]);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().busy));
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (uri, bound) = workbench.read_with(cx, |workbench, _| {
+        let model = &workbench.host.notebooks.models[0];
+        (model.uri.clone(), workbench.host.notebooks.kernels.matching(&model.view_type, &model.uri_string()).1.map(|kernel| kernel.id.clone()))
+    });
+    assert_eq!(*ran.borrow(), [vec![json!({ "uri": uri, "$mid": 14 })]]);
+    assert_eq!(bound.as_deref(), Some("ms-toolsai.jupyter/py312"));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+}
+
+/// `displaySelectAnotherQuickPick`: a command with arguments of its own runs with those only, and one that returns no
+/// kernel (the user went back) shows the sources again.
+#[gpui::test]
+fn a_kernel_source_action_without_a_kernel_shows_the_sources_again(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    workbench.update(cx, |workbench, _| {
+        let ran = ran.clone();
+        workbench.commands.register("jupyter.pick", move |_, args, _, _| {
+            ran.borrow_mut().push(args);
+            crate::commands::Outcome::done()
+        });
+    });
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    receiver.try_iter().for_each(drop);
+    let actions = json!([{ "label": "Existing Server...", "command": { "id": "jupyter.pick", "title": "", "arguments": ["remote"] } }]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    provide_kernel_sources(&receiver, actions.clone(), cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(*ran.borrow(), [vec![json!("remote")]]);
+    provide_kernel_sources(&receiver, actions, cx);
+    assert_eq!(picker_labels(&workbench, cx), ["Existing Server..."]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().title.clone()).as_deref(), Some("Select Another Kernel"));
+}
+
+/// `displaySelectAnotherQuickPick` listens to `onDidChangeSourceActions`, `onDidAddKernel` and `onDidRemoveKernel`
+/// (200ms debounce): a provider that registers, changes or goes while the picker shows updates it.
+#[gpui::test]
+fn the_open_kernel_picker_follows_its_providers(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+    };
+    let recommended = ["Browse marketplace for kernel extensions"];
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(picker_labels(&workbench, cx), recommended);
+    receiver.try_iter().for_each(drop);
+
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    kernel_request(&workbench, "$emitNotebookKernelSourceActionsChangeEvent", json!([3]), cx);
+    assert!(!receiver.try_iter().any(|message| message.method == "$provideKernelSourceActions"), "debounced");
+    wait(cx);
+    let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideKernelSourceActions").collect();
+    assert_eq!(calls.len(), 1, "two changes, one update");
+    // A newer request replaces the unanswered one.
+    kernel_request(&workbench, "$emitNotebookKernelSourceActionsChangeEvent", json!([3]), cx);
+    wait(cx);
+    provide_kernel_sources(&receiver, json!([{ "label": "New", "command": { "id": "a", "title": "" } }]), cx);
+    let _ = calls.into_iter().next().unwrap().reply.unwrap().send(Ok(json!([{ "label": "Old", "command": { "id": "a", "title": "" } }])));
+    cx.run_until_parked();
+    assert_eq!(picker_labels(&workbench, cx), ["New"]);
+
+    kernel_request(&workbench, "$removeKernelSourceActionProvider", json!([3, 3]), cx);
+    kernel_request(&workbench, "$addKernel", json!([1, { "id": "pub.ext/a", "extensionId": { "value": "pub.ext" }, "notebookType": "jupyter-notebook", "label": "A", "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] }]), cx);
+    wait(cx);
+    assert_eq!(picker_labels(&workbench, cx), ["A"]);
+    kernel_request(&workbench, "$removeKernel", json!([1]), cx);
+    wait(cx);
+    assert_eq!(picker_labels(&workbench, cx), recommended);
+
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([0, 0, "jupyter-notebook"]), cx);
+    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.kernels.source_providers.is_empty()), "a stopped host takes its providers with it");
+}
+
 /// notebookKernelQuickPickStrategy.ts `KernelPickerMRUStrategy`: with no kernel the sources picker recommends
 /// extensions; with kernels it groups them by extension; a picked kernel is bound and then listed as selected above
 /// Select Another Kernel...

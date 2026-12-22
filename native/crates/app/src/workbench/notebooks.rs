@@ -95,7 +95,7 @@ impl Workbench {
                 self.editors_changed(cx);
                 Outcome::done()
             }
-            ("MainThreadNotebookKernels", method) => self.handle_kernel_request(method, args, cx),
+            ("MainThreadNotebookKernels", method) => self.handle_kernel_request(method, args, window, cx),
             ("MainThreadNotebookRenderers", "$postMessage") => {
                 let editor_id = arg(0).as_str().map(str::to_owned);
                 let message = json!({ "__vscode_notebook_message": true, "type": "customRendererMessage", "rendererId": arg(1), "message": arg(2) });
@@ -1086,7 +1086,7 @@ impl Workbench {
         drop(self.host.call("ExtHostNotebookKernels", "$cancelCells", vec![json!(kernel), uri.clone(), json!(running)]));
     }
 
-    fn handle_kernel_request(&mut self, method: &str, args: &[Value], cx: &mut Context<Self>) -> Outcome {
+    fn handle_kernel_request(&mut self, method: &str, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let null = Value::Null;
         let arg = |index: usize| args.get(index).unwrap_or(&null);
         let handle = arg(0).as_u64().unwrap_or_default();
@@ -1095,6 +1095,7 @@ impl Workbench {
                 for association in self.host.notebooks.kernels.add(handle, arg(1)) {
                     self.host.send("ExtHostNotebookKernels", "$acceptNotebookAssociation", association_args(&association));
                 }
+                self.kernel_sources_changed(window, cx);
                 Outcome::done()
             }
             "$updateKernel" => {
@@ -1105,6 +1106,21 @@ impl Workbench {
                 for association in self.host.notebooks.kernels.remove(handle) {
                     self.host.send("ExtHostNotebookKernels", "$acceptNotebookAssociation", association_args(&association));
                 }
+                self.kernel_sources_changed(window, cx);
+                Outcome::done()
+            }
+            "$addKernelSourceActionProvider" => {
+                self.host.notebooks.kernels.source_providers.push((handle, arg(2).as_str().unwrap_or_default().to_owned()));
+                self.kernel_sources_changed(window, cx);
+                Outcome::done()
+            }
+            // Upstream fires no change here; the next update leaves the provider out.
+            "$removeKernelSourceActionProvider" => {
+                self.host.notebooks.kernels.source_providers.retain(|(provider, _)| *provider != handle);
+                Outcome::done()
+            }
+            "$emitNotebookKernelSourceActionsChangeEvent" => {
+                self.kernel_sources_changed(window, cx);
                 Outcome::done()
             }
             "$receiveVariable" => {

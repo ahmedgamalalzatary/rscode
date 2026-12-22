@@ -59,6 +59,8 @@ pub struct Kernels {
     /// `_notebookBindings`: `${viewType}/${uri}` to a kernel id. A binding outlives its kernel and binds again when a
     /// kernel of that id comes back.
     bindings: HashMap<String, (String, Value)>,
+    /// `_kernelSourceActionProviders`: the handle and notebook type of each `registerKernelSourceActionProvider`.
+    pub source_providers: Vec<(u64, String)>,
     /// Cell executions by `$createExecution` handle.
     pub executions: HashMap<u64, Execution>,
     /// Cells with a running execution: (notebook URI string, cell handle).
