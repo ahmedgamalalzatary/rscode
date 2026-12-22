@@ -236,6 +236,8 @@ impl Workbench {
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.set_kernel_sources(id, request, &actions, initial, window, cx));
         }));
+        // `quickPick.busy = true` starts the progress bar's delay now, not at the next input event.
+        self.flush_quick_input_events(window, cx);
     }
 
     fn set_kernel_sources(&mut self, id: i64, request: u64, provided: &[Value], initial: bool, window: &mut Window, cx: &mut Context<Self>) {

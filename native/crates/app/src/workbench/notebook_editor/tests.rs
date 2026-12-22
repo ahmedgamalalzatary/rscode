@@ -1015,6 +1015,32 @@ fn a_stopped_host_ends_the_kernel_picker_s_progress(cx: &mut TestAppContext) {
     assert!(!progress(cx));
 }
 
+/// `updateItems` sets `quickPick.busy`: an update whose provider is slow shows the progress bar without any input.
+#[gpui::test]
+fn a_slow_update_of_the_kernel_picker_shows_progress(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    let actions = json!([{ "label": "Python Environments...", "command": { "id": "a", "title": "" } }]);
+    let wait = |millis: u64, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(millis));
+        cx.run_until_parked();
+    };
+    let progress = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.quick_inputs.shows_progress(workbench.quick_inputs.current().unwrap().id));
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    receiver.try_iter().for_each(drop);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    provide_kernel_sources(&receiver, actions.clone(), cx);
+    wait(800, cx);
+    assert!(!progress(cx), "the first list is complete");
+
+    kernel_request(&workbench, "$emitNotebookKernelSourceActionsChangeEvent", json!([3]), cx);
+    wait(200, cx);
+    wait(800, cx);
+    assert!(progress(cx), "the update has no answer yet");
+    provide_kernel_sources(&receiver, actions, cx);
+    assert!(!progress(cx));
+}
+
 /// A picker that closes cancels its unanswered requests, and an answer to them never reaches the next picker.
 #[gpui::test]
 fn a_closed_kernel_picker_drops_its_requests(cx: &mut TestAppContext) {
