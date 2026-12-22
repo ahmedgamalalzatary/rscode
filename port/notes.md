@@ -38,6 +38,8 @@ Host changes, all gated on `process.versions.bun` so Node behaves as upstream:
 
 9. The desktop entry `bootstrap-exthost.ts` removes Bun's `self` before loading the extension host (rscode#1513). Node does not expose `self` in a desktop process. Import Cost used that distinction to detect a web worker and loaded its browser process shim in the Bun desktop host. The Node path and separate workers are unchanged.
 
+10. `bunNativeAddons.ts` (imported by `bootstrap-exthost.ts`, installed only on Bun off Windows): `process.dlopen` refuses the `zeromq` and `zeromqold` addons Jupyter bundles. Their first socket calls `uv_poll_init_socket`, which Bun 1.4.5 does not provide there (oven-sh/bun#18546), and the panic ended the extension host (rscode#1530). Jupyter takes the failed load as ZMQ not being supported and runs local kernels through a Jupyter server, which needs the `notebook` package in a Python environment. Drop it once Bun has the function.
+
 ## Copilot Chat
 
 `GitHub.copilot-chat` (built in at 1.147.0) does not finish activating within 60 s on either runtime with the stub main thread; it waits on auth/language-model main-thread calls. It is a Microsoft service client.

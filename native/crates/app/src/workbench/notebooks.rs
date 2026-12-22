@@ -140,7 +140,10 @@ impl Workbench {
             let context = args.first().unwrap_or(&Value::Null);
             match context["id"].is_string() && context["extension"].is_string() {
                 true => Outcome::Ready(Ok(json!(workbench.select_kernel(context, cx)))),
-                false => workbench.show_kernel_picker(false, window, cx),
+                false => match workbench.active_notebook_editor().map(|editor| editor.notebook.clone()) {
+                    Some(key) => workbench.show_kernel_picker(&key, false, window, cx),
+                    None => Outcome::Ready(Ok(json!(false))),
+                },
             }
         });
         self.register_kernel_picker_commands();
@@ -992,7 +995,7 @@ impl Workbench {
         if self.host.notebooks.kernels.resolve(&view_type, key).is_some() {
             return self.run_cells_on_kernel(key, started, cx);
         }
-        let picked = self.show_kernel_picker(false, window, cx);
+        let picked = self.show_kernel_picker(key, false, window, cx);
         let key = key.to_owned();
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {

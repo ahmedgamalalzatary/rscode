@@ -960,6 +960,19 @@ fn the_kernel_sources_show_again_for_the_notebook_of_the_action(cx: &mut TestApp
     workbench.update(cx, |workbench, _| workbench.commands.register("jupyter.pick", move |_, _, _, _| crate::commands::Outcome::Pending(pending.borrow_mut().take().unwrap())));
     kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
     kernel_request(&workbench, "$addKernelSourceActionProvider", json!([4, 4, "other-notebook"]), cx);
+    workbench.update(cx, |workbench, _| {
+        let description = json!({
+            "enabledApiProposals": ["notebookKernelSource"],
+            "contributes": {
+                "commands": [{ "command": "pub.first", "title": "First Notebook" }, { "command": "pub.second", "title": "Second Notebook" }],
+                "menus": { "notebook/kernelSource": [
+                    { "command": "pub.first", "when": "notebookType == 'jupyter-notebook' && resourceFilename == Untitled-1.ipynb" },
+                    { "command": "pub.second", "when": "notebookType == 'other-notebook' || resourceFilename == Untitled-2.other" },
+                ] }
+            }
+        });
+        workbench.menus.extend(crate::menus::extension_menus(&[exthost::scan::ScannedExtension { id: "pub.source".into(), location: "/ext".into(), description: description.into() }]));
+    });
     let actions = json!([{ "label": "Python Environments...", "command": { "id": "jupyter.pick", "title": "" } }]);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
     cx.run_until_parked();
@@ -980,6 +993,26 @@ fn the_kernel_sources_show_again_for_the_notebook_of_the_action(cx: &mut TestApp
     sender.send(Ok(json!(null))).unwrap();
     cx.run_until_parked();
     assert_eq!(provide_kernel_sources(&receiver, actions, cx), [json!(3)], "the provider of the first notebook's type");
+    assert_eq!(picker_labels(&workbench, cx), ["Python Environments...", "First Notebook"], "the menu of the first notebook");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.with_current_quick_input(window, cx, |input| input.events.push(crate::quick_input::Event::TriggerButton(-1, None)))));
+    cx.run_until_parked();
+    let placeholder = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone());
+    assert_eq!(placeholder.as_deref(), Some("Select kernel for 'Untitled-1.ipynb'"), "Back stays on the first notebook");
+}
+
+/// A host that stops while its providers have not answered ends the picker's progress bar at once.
+#[gpui::test]
+fn a_stopped_host_ends_the_kernel_picker_s_progress(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+    kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(800));
+    cx.run_until_parked();
+    let progress = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.quick_inputs.shows_progress(workbench.quick_inputs.current().unwrap().id));
+    assert!(progress(cx), "the provider has not answered");
+    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
+    assert!(!progress(cx));
 }
 
 /// A picker that closes cancels its unanswered requests, and an answer to them never reaches the next picker.
