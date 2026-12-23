@@ -984,7 +984,8 @@ impl Workbench {
     /// languages allow; the outcome resolves once it returns.
     pub(super) fn execute_notebook_cells(&mut self, key: &str, handles: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let model = self.host.notebooks.model(key).expect("an open notebook");
-        let view_type = model.view_type.clone();
+        let (view_type, instance) = (model.view_type.clone(), model.instance);
+        let choices = self.host.notebooks.kernels.choices(&view_type, key);
         let mut started = Vec::new();
         for handle in handles {
             if self.host.notebooks.kernels.start_cell(key, handle) {
@@ -993,7 +994,7 @@ impl Workbench {
             }
         }
         if self.host.notebooks.kernels.resolve(&view_type, key).is_some() {
-            return self.run_cells_on_kernel(key, started, cx);
+            return self.run_cells_on_kernel(key, instance, choices, started, cx);
         }
         let picked = self.show_kernel_picker(key, false, window, cx);
         let key = key.to_owned();
@@ -1002,7 +1003,7 @@ impl Workbench {
             if let Outcome::Pending(picked) = picked {
                 let _ = picked.await;
             }
-            let Ok(outcome) = workbench.update(cx, |workbench, cx| workbench.run_cells_on_kernel(&key, started, cx)) else { return };
+            let Ok(outcome) = workbench.update(cx, |workbench, cx| workbench.run_cells_on_kernel(&key, instance, choices, started, cx)) else { return };
             let _ = sender.send(match outcome {
                 Outcome::Ready(result) => result,
                 Outcome::Pending(pending) => pending.await.unwrap_or(Ok(Value::Null)),
@@ -1012,16 +1013,18 @@ impl Workbench {
         Outcome::Pending(receiver)
     }
 
-    /// The rest of `executeNotebookCells` once the kernel is resolved; without one the executions complete.
-    fn run_cells_on_kernel(&mut self, key: &str, started: Vec<u64>, cx: &mut Context<Self>) -> Outcome {
-        // The notebook can close while its kernel is picked; its cells must run again once it reopens.
-        let resolved = self.host.notebooks.model(key).map(|model| (model.view_type.clone(), model.uri.clone())).and_then(|(view_type, uri)| {
-            let kernel = self.host.notebooks.kernels.resolve(&view_type, key).cloned()?;
-            Some((view_type, uri, kernel))
+    /// The rest of `executeNotebookCells` once the kernel is resolved; without one the executions complete. The run is
+    /// of the notebook `instance`, and began when `choices` kernels had been chosen for it.
+    fn run_cells_on_kernel(&mut self, key: &str, instance: u64, choices: u64, started: Vec<u64>, cx: &mut Context<Self>) -> Outcome {
+        // The notebook can close and reopen while its kernel is picked; the reopened one was not asked to run.
+        let notebooks = &self.host.notebooks;
+        let resolved = notebooks.model(key).filter(|model| model.instance == instance).and_then(|model| {
+            let kernel = notebooks.kernels.resolve_since(choices, &model.view_type, key)?;
+            Some((model.view_type.clone(), model.uri.clone(), kernel.clone()))
         });
         let Some((view_type, uri, kernel)) = resolved else {
             for handle in started {
-                self.complete_cell_execution(key, handle, &json!({}), cx);
+                self.abandon_cell_execution(key, instance, handle, cx);
             }
             return Outcome::done();
         };
@@ -1055,7 +1058,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 for handle in valid {
                     if workbench.host.notebooks.kernels.state(&key, handle) == Some(ExecutionState::Unconfirmed) {
-                        workbench.complete_cell_execution(&key, handle, &json!({}), cx);
+                        workbench.abandon_cell_execution(&key, instance, handle, cx);
                     }
                 }
             });
@@ -1070,6 +1073,14 @@ impl Workbench {
         let execution_id = exthost::main_thread_storage::generate_uuid();
         let internal = json!({ "executionId": execution_id, "runStartTime": null, "runEndTime": null, "lastRunSuccess": null, "executionOrder": null, "renderDuration": null });
         let _ = self.apply_notebook_edits(key, &[json!({ "editType": 9, "handle": handle, "internalMetadata": internal })], cx);
+    }
+
+    /// An execution no kernel took ends; a notebook reopened since keeps its cell's last run.
+    fn abandon_cell_execution(&mut self, key: &str, instance: u64, handle: u64, cx: &mut Context<Self>) {
+        match self.host.notebooks.model(key).is_some_and(|model| model.instance == instance) {
+            true => self.complete_cell_execution(key, handle, &json!({}), cx),
+            false => self.host.notebooks.kernels.finish_cell(key, handle),
+        }
     }
 
     /// `CellExecution.complete`, then the execution is gone.
@@ -1120,9 +1131,10 @@ impl Workbench {
                 self.kernel_sources_changed(window, cx);
                 Outcome::done()
             }
-            // Upstream fires no change here; the next update leaves the provider out.
             "$removeKernelSourceActionProvider" => {
                 self.host.notebooks.kernels.source_providers.retain(|(provider, _)| *provider != handle);
+                // Upstream fires no change here, which leaves the provider's actions in an open picker.
+                self.kernel_sources_changed(window, cx);
                 Outcome::done()
             }
             "$emitNotebookKernelSourceActionsChangeEvent" => {

@@ -59,6 +59,8 @@ pub struct Kernels {
     /// `_notebookBindings`: `${viewType}/${uri}` to a kernel id. A binding outlives its kernel and binds again when a
     /// kernel of that id comes back.
     bindings: HashMap<String, (String, Value)>,
+    /// How often a kernel was chosen for a notebook, by the same key.
+    choices: HashMap<String, u64>,
     /// `_kernelSourceActionProviders`: the handle and notebook type of each `registerKernelSourceActionProvider`.
     pub source_providers: Vec<(u64, String)>,
     /// Cell executions by `$createExecution` handle.
@@ -168,6 +170,23 @@ impl Kernels {
             [only] => Some(only),
             _ => None,
         })
+    }
+
+    pub fn choices(&self, view_type: &str, notebook: &str) -> u64 {
+        self.choices.get(&binding_key(view_type, notebook)).copied().unwrap_or_default()
+    }
+
+    /// A kernel was chosen for the notebook, also one that is not there.
+    pub fn kernel_chosen(&mut self, view_type: &str, notebook: &str) {
+        *self.choices.entry(binding_key(view_type, notebook)).or_default() += 1;
+    }
+
+    /// `resolve` after a wait that began at `choices`: once a kernel was chosen no other one stands in for it.
+    pub fn resolve_since(&self, choices: u64, view_type: &str, notebook: &str) -> Option<&Kernel> {
+        match self.choices(view_type, notebook) == choices {
+            true => self.resolve(view_type, notebook),
+            false => self.matching(view_type, notebook).1,
+        }
     }
 
     /// `selectKernelForNotebook`: the old kernel and the new one hear of the change.
