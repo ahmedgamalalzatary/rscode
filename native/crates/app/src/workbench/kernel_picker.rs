@@ -15,7 +15,7 @@ use crate::commands::Outcome;
 use crate::contextkey::Context as ContextKeys;
 use crate::extension_enablement::EnablementState;
 use crate::menus::{MenuAction, MenuId, MenuItem, menu_actions};
-use crate::notebook::kernels::{Kernel, association_args};
+use crate::notebook::kernels::{Choice, Kernel, association_args};
 use crate::quick_input::{Button, Entry, Item, Kind, QuickInput};
 use crate::uri::Uri;
 
@@ -27,7 +27,7 @@ const BACK: i64 = -1;
 const KERNEL_PICKER_UPDATE_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// An item of the kernel sources picker.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum SourcePick {
     Kernel(String),
     /// Kernels of one extension, picked from a third picker titled by `source`.
@@ -156,7 +156,7 @@ impl Workbench {
     /// `KernelPickerMRUStrategy._selecteKernel`: the kernel bound before and the picked one become the most recent.
     pub(super) fn select_picked_kernel(&mut self, view_type: &str, uri: &Value, kernel_id: &str, cx: &mut Context<Self>) {
         let key = crate::notebook::uri_string(uri);
-        self.host.notebooks.kernels.kernel_chosen(view_type, &key);
+        self.host.notebooks.kernels.choose(view_type, &key, Choice::Kernel(kernel_id.to_owned()));
         if let Some(bound) = self.host.notebooks.kernels.matching(view_type, &key).1.map(|kernel| kernel.id.clone()) {
             self.add_most_recent_kernel(view_type, &bound);
         }
@@ -269,14 +269,14 @@ impl Workbench {
         if let Some(input) = self.quick_inputs.get_mut(id) {
             // An empty first list keeps the progress bar.
             input.busy = waits || initial && items.is_empty();
-            let first = input.order.first().map(|row| input.rows[*row].item.handle);
-            let moved = input.active_handles().first().copied().filter(|handle| Some(*handle) != first);
-            let active = moved.and_then(|handle| input.rows.iter().find(|row| row.item.handle == handle)).map(|row| row.item.label.clone());
-            let active = active.and_then(|label| items.iter().position(|item| item.label == label));
+            let active = input.active_handles().first().copied().filter(|_| input.navigated);
+            let active = active.and_then(|handle| Some((picker.picks.get(handle as usize)?, &input.rows.iter().find(|row| row.item.handle == handle)?.item.label)));
+            let active = active.and_then(|(active, label)| picks.iter().zip(&items).position(|(pick, item)| pick == active && item.label == *label));
             input.set_items(items.into_iter().enumerate().map(|(index, item)| Entry::Item(Item { handle: index as i64, ..item })).collect());
             // Rows an answer adds do not move the user's choice to another one.
             if let Some(active) = active {
                 input.set_active_items(&[active as i64]);
+                input.navigated = true;
             }
         }
         if let Some(picker) = self.notebook_views.source_picker.as_mut() {
@@ -342,10 +342,11 @@ impl Workbench {
     }
 
     /// `_executeCommand`, then the Jupyter kernel whose id the command returned is selected; with none the sources show
-    /// again. Unlike upstream a kernel chosen while the command ran stays, and so does a notebook reopened since.
+    /// again. Unlike upstream only the newest choice counts, and a notebook reopened since is left alone.
     fn run_provided_kernel_source(&mut self, view_type: &str, uri: &Value, command: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let key = crate::notebook::uri_string(uri);
         let Some(instance) = self.host.notebooks.model(&key).map(|model| model.instance) else { return Outcome::Ready(Ok(json!(false))) };
+        let before = self.host.notebooks.kernels.choose(view_type, &key, Choice::Pending);
         let choices = self.host.notebooks.kernels.choices(view_type, &key);
         let run = match command.as_str() {
             Some(id) => self.execute_command(id, Vec::new(), window, cx),
@@ -359,28 +360,32 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let result = match run {
                 Outcome::Ready(result) => result,
-                Outcome::Pending(pending) => match pending.await {
-                    Ok(result) => result,
-                    Err(_) => return drop(sender.send(Ok(json!(false)))),
-                },
+                Outcome::Pending(pending) => pending.await.unwrap_or_else(|_| Err(json!("canceled"))),
             };
-            let outcome = workbench.update_in(cx, |workbench, window, cx| match result {
-                Ok(_) if workbench.host.notebooks.model(&key).is_none_or(|model| model.instance != instance) => Outcome::Ready(Ok(json!(false))),
-                Ok(_) if workbench.host.notebooks.kernels.choices(&view_type, &key) != choices => Outcome::Ready(Ok(json!(true))),
-                Ok(Value::String(id)) if !id.is_empty() => {
-                    let id = format!("{JUPYTER_EXTENSION_ID}/{id}");
-                    let kernels = &mut workbench.host.notebooks.kernels;
-                    match kernels.matching(&view_type, &key).0.iter().any(|kernel| kernel.id == id) {
-                        true => workbench.select_picked_kernel(&view_type, &uri, &id, cx),
-                        // A run that waits for the choice must not take another kernel.
-                        false => kernels.kernel_chosen(&view_type, &key),
-                    }
-                    Outcome::Ready(Ok(json!(true)))
+            let outcome = workbench.update_in(cx, |workbench, window, cx| {
+                let notebooks = &mut workbench.host.notebooks;
+                let newest = notebooks.kernels.choices(&view_type, &key) == choices;
+                if newest {
+                    notebooks.kernels.withdraw_choice(&view_type, &key, before);
                 }
-                Ok(_) => workbench.show_kernel_source_picker(&key, false, window, cx),
-                Err(error) => {
-                    eprintln!("Kernel source command failed: {error}");
-                    Outcome::Ready(Ok(json!(false)))
+                match result {
+                    Ok(_) if notebooks.model(&key).is_none_or(|model| model.instance != instance) => Outcome::Ready(Ok(json!(false))),
+                    Ok(_) if !newest => Outcome::Ready(Ok(json!(true))),
+                    Ok(Value::String(id)) if !id.is_empty() => {
+                        let id = format!("{JUPYTER_EXTENSION_ID}/{id}");
+                        if notebooks.kernels.matching(&view_type, &key).0.iter().any(|kernel| kernel.id == id) {
+                            workbench.select_picked_kernel(&view_type, &uri, &id, cx);
+                        } else {
+                            // A run that waits for the choice must not take another kernel.
+                            notebooks.kernels.choose(&view_type, &key, Choice::Kernel(id));
+                        }
+                        Outcome::Ready(Ok(json!(true)))
+                    }
+                    Ok(_) => workbench.show_kernel_source_picker(&key, false, window, cx),
+                    Err(error) => {
+                        eprintln!("Kernel source command failed: {error}");
+                        Outcome::Ready(Ok(json!(false)))
+                    }
                 }
             });
             let _ = sender.send(match outcome {

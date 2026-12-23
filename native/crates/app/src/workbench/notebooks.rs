@@ -879,6 +879,7 @@ impl Workbench {
         for key in released {
             let index = self.host.notebooks.models.iter().position(|model| model.uri_string() == key).expect("listed above");
             let model = self.host.notebooks.models.remove(index);
+            self.host.notebooks.kernels.notebook_removed(&key);
             self.editors.undo_redo.borrow_mut().remove_elements(&key);
             let cells: Vec<(String, std::path::PathBuf)> = model.cells.iter().filter_map(|cell| uri_parts(&cell.uri).ok()).map(|(scheme, path)| (scheme.to_owned(), path)).collect();
             self.editors.models.retain(|editor| !cells.iter().any(|(scheme, path)| editor.document().is(scheme, path)));
@@ -1014,7 +1015,7 @@ impl Workbench {
     }
 
     /// The rest of `executeNotebookCells` once the kernel is resolved; without one the executions complete. The run is
-    /// of the notebook `instance`, and began when `choices` kernels had been chosen for it.
+    /// of the notebook `instance`, and began after `choices` choices of a kernel for it.
     fn run_cells_on_kernel(&mut self, key: &str, instance: u64, choices: u64, started: Vec<u64>, cx: &mut Context<Self>) -> Outcome {
         // The notebook can close and reopen while its kernel is picked; the reopened one was not asked to run.
         let notebooks = &self.host.notebooks;
@@ -1075,11 +1076,10 @@ impl Workbench {
         let _ = self.apply_notebook_edits(key, &[json!({ "editType": 9, "handle": handle, "internalMetadata": internal })], cx);
     }
 
-    /// An execution no kernel took ends; a notebook reopened since keeps its cell's last run.
+    /// An execution no kernel took ends. That of a closed notebook already did, and one reopened since has its own.
     fn abandon_cell_execution(&mut self, key: &str, instance: u64, handle: u64, cx: &mut Context<Self>) {
-        match self.host.notebooks.model(key).is_some_and(|model| model.instance == instance) {
-            true => self.complete_cell_execution(key, handle, &json!({}), cx),
-            false => self.host.notebooks.kernels.finish_cell(key, handle),
+        if self.host.notebooks.model(key).is_some_and(|model| model.instance == instance) {
+            self.complete_cell_execution(key, handle, &json!({}), cx);
         }
     }
 

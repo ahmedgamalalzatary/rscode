@@ -1077,18 +1077,30 @@ struct WaitingRun<'a> {
     cx: &'a mut VisualTestContext,
     receiver: std::sync::mpsc::Receiver<crate::host_sync::HostMessage>,
     command: futures::channel::oneshot::Sender<Result<serde_json::Value, serde_json::Value>>,
+    /// The same for the command's next run.
+    newer_command: futures::channel::oneshot::Sender<Result<serde_json::Value, serde_json::Value>>,
     key: String,
     handle: u64,
 }
 
+fn jupyter_kernel(handle: u64, id: &str) -> serde_json::Value {
+    json!([handle, { "id": format!("ms-toolsai.jupyter/{id}"), "extensionId": { "value": "ms-toolsai.jupyter" }, "notebookType": "jupyter-notebook", "label": id, "supportedLanguages": ["python"], "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] }])
+}
+
+const PICK_ACTION: &str = r#"[{ "label": "Python Environments...", "command": { "id": "jupyter.pick", "title": "" } }]"#;
+
 fn run_waiting_for_a_kernel(cx: &mut TestAppContext) -> WaitingRun<'_> {
     let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
     let (command, pending) = futures::channel::oneshot::channel();
-    let pending = std::cell::RefCell::new(Some(pending));
-    workbench.update(cx, |workbench, _| workbench.commands.register("jupyter.pick", move |_, _, _, _| crate::commands::Outcome::Pending(pending.borrow_mut().take().unwrap())));
+    let (newer_command, newer) = futures::channel::oneshot::channel();
+    let pending = std::cell::RefCell::new(vec![newer, pending]);
+    workbench.update(cx, |workbench, _| workbench.commands.register("jupyter.pick", move |_, _, _, _| crate::commands::Outcome::Pending(pending.borrow_mut().pop().unwrap())));
+    // The notebook was bound to a kernel that is gone.
+    kernel_request(&workbench, "$addKernel", jupyter_kernel(0, "old"), cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", vec![json!({ "id": "old", "extension": "ms-toolsai.jupyter" })], window, cx)));
+    kernel_request(&workbench, "$removeKernel", json!([0]), cx);
     for (handle, id) in [(1, "py312"), (2, "py314")] {
-        let kernel = json!({ "id": format!("ms-toolsai.jupyter/{id}"), "extensionId": { "value": "ms-toolsai.jupyter" }, "notebookType": "jupyter-notebook", "label": id, "supportedLanguages": ["python"], "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] });
-        kernel_request(&workbench, "$addKernel", json!([handle, kernel]), cx);
+        kernel_request(&workbench, "$addKernel", jupyter_kernel(handle, id), cx);
     }
     kernel_request(&workbench, "$addKernelSourceActionProvider", json!([3, 3, "jupyter-notebook"]), cx);
     receiver.try_iter().for_each(drop);
@@ -1098,10 +1110,10 @@ fn run_waiting_for_a_kernel(cx: &mut TestAppContext) -> WaitingRun<'_> {
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_notebook_cells(&key, vec![handle], window, cx)));
     cx.run_until_parked();
-    provide_kernel_sources(&receiver, json!([{ "label": "Python Environments...", "command": { "id": "jupyter.pick", "title": "" } }]), cx);
+    provide_kernel_sources(&receiver, serde_json::from_str(PICK_ACTION).unwrap(), cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let run = WaitingRun { workbench, cx, receiver, command, key, handle };
+    let run = WaitingRun { workbench, cx, receiver, command, newer_command, key, handle };
     assert!(run.waits(), "the cell waits for the kernel");
     run
 }
@@ -1165,6 +1177,35 @@ fn a_waiting_run_does_not_replace_a_removed_choice(cx: &mut TestAppContext) {
     assert_eq!((ran, waits, bound), (Vec::new(), false, None));
 }
 
+/// The same when the kernel bound before the run comes back while the command returns one that is not there.
+#[gpui::test]
+fn a_waiting_run_does_not_fall_back_to_the_old_kernel(cx: &mut TestAppContext) {
+    let run = run_waiting_for_a_kernel(cx);
+    kernel_request(&run.workbench, "$addKernel", jupyter_kernel(5, "old"), run.cx);
+    let (_, ran, waits, _) = run.answer("missing");
+    assert_eq!((ran, waits), (Vec::new(), false));
+}
+
+/// Of two picked source actions the newer one counts, also when the older one answers first.
+#[gpui::test]
+fn the_newest_kernel_source_action_counts(cx: &mut TestAppContext) {
+    let run = run_waiting_for_a_kernel(cx);
+    run.workbench.update_in(run.cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+    run.cx.run_until_parked();
+    provide_kernel_sources(&run.receiver, serde_json::from_str(PICK_ACTION).unwrap(), run.cx);
+    run.cx.simulate_keystrokes("enter");
+    run.cx.run_until_parked();
+    let WaitingRun { workbench, cx, receiver, command, newer_command, key, .. } = run;
+    let bound = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.host.notebooks.kernels.matching("jupyter-notebook", &key).1.map(|kernel| kernel.id.clone()));
+    command.send(Ok(json!("py312"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(bound(cx), None);
+    newer_command.send(Ok(json!("py314"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(bound(cx).as_deref(), Some("ms-toolsai.jupyter/py314"));
+    assert!(!receiver.try_iter().any(|message| message.method == "$executeCells" && message.args[0] != 2), "nothing runs on the older choice");
+}
+
 /// A run belongs to the notebook it began in: one reopened at the same URI neither runs, nor gets the kernel, nor loses
 /// its cell's last run.
 #[gpui::test]
@@ -1184,6 +1225,7 @@ fn a_waiting_run_leaves_a_reopened_notebook_alone(cx: &mut TestAppContext) {
             assert_eq!(workbench.host.notebooks.models[0].cells[0].handle, run.handle);
         });
         run.cx.run_until_parked();
+        assert!(!run.waits(), "the reopened cell is free");
         let (workbench, ran, waits, bound) = run.answer(id);
         assert_eq!((ran, waits, bound), (Vec::new(), false, None), "{id}");
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].internal_metadata["runEndTime"].clone()), json!(5), "{id}");
@@ -1223,6 +1265,36 @@ fn a_slow_provider_does_not_hold_up_the_kernel_picker(cx: &mut TestAppContext) {
     assert!(!busy(cx));
     let active = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().active_handles());
     assert_eq!(active, [3], "still on Fast");
+}
+
+/// The active row the user moved to stays the same action when an answer adds rows above it: also the first row, and
+/// also one whose label another row has.
+#[gpui::test]
+fn the_kernel_picker_keeps_the_action_the_user_moved_to(cx: &mut TestAppContext) {
+    let cases = [(vec![], ["Fast 1", "Fast 2"], "down up", 2), (vec!["A", "B"], ["Fast", "B"], "down down down", 5)];
+    for (kernels, labels, keys, active) in cases {
+        let (workbench, cx, receiver) = workbench_with_cells(json!([{ "cellKind": 2, "language": "python", "source": "a", "outputs": [], "metadata": {} }]), cx);
+        for (handle, label) in kernels.into_iter().enumerate() {
+            kernel_request(&workbench, "$addKernel", json!([handle, { "id": format!("pub.{label}/kernel"), "extensionId": { "value": format!("pub.{label}") }, "notebookType": "jupyter-notebook", "label": label, "extensionLocation": { "scheme": "file", "path": "/ext" }, "preloads": [] }]), cx);
+        }
+        for handle in [3, 4] {
+            kernel_request(&workbench, "$addKernelSourceActionProvider", json!([handle, handle, "jupyter-notebook"]), cx);
+        }
+        receiver.try_iter().for_each(drop);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notebook.selectKernel", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideKernelSourceActions").collect();
+        let [slow, fast] = <[_; 2]>::try_from(calls).ok().expect("both providers are asked");
+        let action = |label: &str| json!({ "label": label, "command": { "id": label, "title": "" } });
+        let _ = fast.reply.unwrap().send(Ok(json!([action(labels[0]), action(labels[1])])));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        let _ = slow.reply.unwrap().send(Ok(json!([action("Slow 1"), action("Slow 2")])));
+        cx.run_until_parked();
+        let current = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().active_handles());
+        assert_eq!(current, [active], "{:?}", picker_labels(&workbench, cx));
+    }
 }
 
 /// A picker that closes cancels its unanswered requests, and an answer to them never reaches the next picker.
