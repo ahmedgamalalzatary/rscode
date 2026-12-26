@@ -315,6 +315,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// abstractTaskService.ts `_getGroupedTasks`: a provider that does not answer `$provideTasks` in 5 s gives no
+    /// tasks, so the list, which a task's `dependsOn` waits for, still comes.
+    #[gpui::test]
+    fn a_silent_provider_does_not_hold_back_the_task_list(cx: &mut gpui::TestAppContext) {
+        let plain = json!({ "label": "plain", "type": "shell", "command": "echo plain", "problemMatcher": [] });
+        let (workbench, host, dir, cx) = folders_with_automatic_task("list", json!({}), &[], &[plain], cx);
+        let mut fetched = workbench.update(cx, |workbench, cx| workbench.fetch_tasks(None, cx));
+        let mut unanswered = Vec::new();
+        let mut asked = Vec::new();
+        for _ in 0..4 {
+            cx.run_until_parked();
+            for message in host.try_iter() {
+                asked.push(message.method);
+                unanswered.push(message);
+            }
+            cx.executor().advance_clock(std::time::Duration::from_secs(5));
+        }
+        cx.run_until_parked();
+        assert!(asked.contains(&"$provideTasks"), "{asked:?}");
+        let tasks = fetched.try_recv().expect("the fetch is not cancelled").expect("the fetch is done");
+        assert!(tasks.iter().any(|task| task.label == "plain"));
+        drop(unanswered);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An `off` the user set neither runs nor asks.
     #[gpui::test]
     fn off_set_by_the_user_neither_runs_nor_asks(cx: &mut gpui::TestAppContext) {
