@@ -93,25 +93,31 @@ impl Workbench {
 
     /// `_runTasks`: a tasks.json task runs as it is; a configuration runs as the provided task it configures, looked
     /// up in the configuration's own folder (`getTask(folder, …)`): a provided task's id is its extension and
-    /// definition, the same in every folder. Each runs only while the workspace is still trusted (`_canRunTasks`).
+    /// definition, the same in every folder. The tasks.json tasks start at once, so a provider that is slow or never
+    /// answers holds back only the configurations. Each runs only while the workspace is still trusted
+    /// (`_canRunTasks`).
     fn start_automatic_tasks(&mut self, tasks: Vec<Task>, window: &mut Window, cx: &mut Context<Self>) {
-        let (configurations, mut runnable): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|task| task.configures);
-        let fetched = (!configurations.is_empty()).then(|| self.fetch_tasks(None, cx));
+        let (configurations, plain): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|task| task.configures);
+        self.run_automatic_task_list(plain, window, cx);
+        if configurations.is_empty() {
+            return;
+        }
+        let fetched = self.fetch_tasks(None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            if let Some(fetched) = fetched {
-                let keys: Vec<(Option<PathBuf>, String)> = configurations.into_iter().map(|configuration| (configuration.workspace_folder, configuration.id)).collect();
-                let configured = |task: &Task| keys.iter().any(|(folder, id)| *folder == task.workspace_folder && *id == task.id);
-                runnable.extend(fetched.await.unwrap_or_default().into_iter().filter(|task| !task.configures && configured(task)));
-            }
-            let _ = workbench.update_in(cx, |workbench, window, cx| {
-                for task in runnable {
-                    if workbench.workspace_trust.is_trusted() {
-                        drop(workbench.run_task(task, window, cx));
-                    }
-                }
-            });
+            let keys: Vec<(Option<PathBuf>, String)> = configurations.into_iter().map(|configuration| (configuration.workspace_folder, configuration.id)).collect();
+            let configured = |task: &Task| keys.iter().any(|(folder, id)| *folder == task.workspace_folder && *id == task.id);
+            let runnable: Vec<Task> = fetched.await.unwrap_or_default().into_iter().filter(|task| !task.configures && configured(task)).collect();
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.run_automatic_task_list(runnable, window, cx));
         })
         .detach();
+    }
+
+    fn run_automatic_task_list(&mut self, tasks: Vec<Task>, window: &mut Window, cx: &mut Context<Self>) {
+        for task in tasks {
+            if self.workspace_trust.is_trusted() {
+                drop(self.run_task(task, window, cx));
+            }
+        }
     }
 
     /// `_getTaskSource`: the tasks.json of each task's folder, or the workspace file; none for a user task.
@@ -163,18 +169,19 @@ mod tests {
     /// A folder whose tasks.json configures a `cppbuild` task that runs on folder open, beside one that does not, with
     /// the user settings `user`.
     fn folder_with_automatic_task<'a>(name: &str, user: Value, cx: &'a mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, PathBuf, &'a mut gpui::VisualTestContext) {
-        folders_with_automatic_task(name, user, &[], cx)
+        folders_with_automatic_task(name, user, &[], &[], cx)
     }
 
-    /// `folder_with_automatic_task`, with the folders `others` beside `a`, which have no tasks.json.
-    fn folders_with_automatic_task<'a>(name: &str, user: Value, others: &[&str], cx: &'a mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, PathBuf, &'a mut gpui::VisualTestContext) {
+    /// `folder_with_automatic_task`, with the folders `others` beside `a`, which have no tasks.json, and the tasks
+    /// `extra` added to `a`'s tasks.json.
+    fn folders_with_automatic_task<'a>(name: &str, user: Value, others: &[&str], extra: &[Value], cx: &'a mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, PathBuf, &'a mut gpui::VisualTestContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
         let dir = std::env::temp_dir().join(format!("code-gpui-auto-task-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let task = |label: &str, run_on: &str| json!({ "type": "cppbuild", "label": label, "command": "/usr/bin/g++", "args": [label], "problemMatcher": [], "runOptions": { "runOn": run_on } });
         std::fs::create_dir_all(dir.join("a/.vscode")).unwrap();
-        std::fs::write(dir.join("a/.vscode/tasks.json"), json!({ "version": "2.0.0", "tasks": [task("on open", "folderOpen"), task("by hand", "default")] }).to_string()).unwrap();
+        std::fs::write(dir.join("a/.vscode/tasks.json"), json!({ "version": "2.0.0", "tasks": ([task("on open", "folderOpen"), task("by hand", "default")].into_iter().chain(extra.iter().cloned()).collect::<Vec<_>>()) }).to_string()).unwrap();
         std::fs::create_dir_all(dir.join("User")).unwrap();
         std::fs::write(dir.join("User/settings.json"), user.to_string()).unwrap();
         let workspace = if others.is_empty() {
@@ -281,12 +288,30 @@ mod tests {
     /// `a` and `b`, the same id in both, only `a`'s, which `a`'s tasks.json sets to run on folder open, starts.
     #[gpui::test]
     fn a_configuration_runs_only_its_own_folders_provided_task(cx: &mut gpui::TestAppContext) {
-        let (workbench, host, dir, cx) = folders_with_automatic_task("folders", json!({ "task.allowAutomaticTasks": "on" }), &["b"], cx);
+        let (workbench, host, dir, cx) = folders_with_automatic_task("folders", json!({ "task.allowAutomaticTasks": "on" }), &["b"], &[], cx);
         let provided = |folder: &str| json!({ "name": "build", "definition": { "type": "cppbuild", "command": "/usr/bin/g++", "args": ["on open"] }, "source": { "label": "C/C++", "extensionId": "ms-vscode.cpptools", "scope": crate::uri::Uri::file(&dir.join(folder).to_string_lossy()).to_json() }, "execution": { "customExecution": "customExecution" }, "problemMatchers": [] });
         let provided = [provided("a"), provided("b")];
         workbench.update_in(cx, |workbench, window, cx| workbench.run_automatic_tasks(window, cx));
         answer_host_providing(&host, &provided, cx);
         assert_eq!(running(&workbench, cx), ["on open"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `_runTasks` starts a tasks.json task at once: a provider that never answers holds back only the
+    /// configuration it would resolve.
+    #[gpui::test]
+    fn a_tasks_json_task_starts_while_the_providers_are_silent(cx: &mut gpui::TestAppContext) {
+        let plain = json!({ "label": "plain", "type": "shell", "command": "echo plain", "problemMatcher": [], "runOptions": { "runOn": "folderOpen" } });
+        let (workbench, host, dir, cx) = folders_with_automatic_task("silent", json!({ "task.allowAutomaticTasks": "on" }), &[], &[plain], cx);
+        workbench.update_in(cx, |workbench, window, cx| workbench.run_automatic_tasks(window, cx));
+        // The host's requests stay unanswered: their replies are held, not dropped.
+        let mut unanswered = Vec::new();
+        for _ in 0..6 {
+            cx.run_until_parked();
+            unanswered.extend(host.try_iter());
+        }
+        assert_eq!(running(&workbench, cx), ["plain"]);
+        drop(unanswered);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
