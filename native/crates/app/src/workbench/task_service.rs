@@ -103,6 +103,8 @@ pub struct TaskService {
     /// mainThreadTask.ts `_requestedExecutions`: the executions `$executeTask` asked for whose run has not settled, by
     /// task id, the last one asked for.
     requested: HashMap<String, RequestedExecution>,
+    /// runAutomaticTasks.ts `_hasRunTasks`: the `folderOpen` tasks were looked for in this window.
+    pub(super) ran_automatic_tasks: bool,
 }
 
 /// mainThreadTask.ts `IRequestedExecution`, which the run keeps when a later one of the same id takes its place.
@@ -234,6 +236,7 @@ impl Workbench {
             workbench.with_task_trust(window, cx, move |workbench, window, cx| workbench.run_task_command(argument, window, cx))
         });
         self.register_task_pick_actions();
+        self.register_manage_automatic_tasks();
         // abstractTaskService.ts `_registerCommands`: `TaskCommandsRegistered.bindTo(this._contextKeyService).set(true)`.
         self.tasks.commands_registered = true;
     }
