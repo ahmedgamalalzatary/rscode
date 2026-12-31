@@ -756,8 +756,7 @@ impl Workbench {
         let expanded = tree.expanded.contains(&handle);
         let mut context = context.clone();
         context.insert("viewItem".into(), item.dto["contextValue"].clone());
-        // treeView.ts `TreeViewItemHandleArg`, revived by the host into the extension's element.
-        let args = vec![json!({ "$treeViewId": id, "$treeItemHandle": handle })];
+        let args = self.tree_item_action_args(id, tree, &handle);
         let actions = self.inline_actions(MenuId::ViewItemContext, None, &context, args.clone(), foreground, cx);
         let row_id = gpui::SharedString::from(format!("tree-{id}-{handle}"));
         let twistie = match (item.collapsible, expanded) {
@@ -829,7 +828,7 @@ impl Workbench {
             .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
-            .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, window, cx)))
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, event.modifiers(), window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 workbench.show_context_menu(MenuId::ViewItemContext, &context_menu, gpui::Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
             }))
@@ -873,7 +872,12 @@ impl Workbench {
 
     /// treeView.ts: a click selects the item, then runs its command (`resolveCommand` asks the host first when the
     /// item has none); an item without a command or a checkbox toggles (`expandOnlyOnTwistieClick`).
-    fn tree_item_clicked(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn tree_item_clicked(&mut self, id: &'static str, handle: &str, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        // listWidget.ts `isSelectionChangeEvent`: with `canSelectMany`, a modified click only changes the selection.
+        if self.tree_views.trees[id].can_select_many && (modifiers.shift || self.list_click_mode().multi_select(modifiers)) {
+            self.change_tree_selection(id, handle, modifiers.shift, window, cx);
+            return;
+        }
         self.select_clicked_tree_item(id, handle, window, cx);
         let tree = &self.tree_views.trees[id];
         let item = &tree.items[handle];
@@ -902,8 +906,50 @@ impl Workbench {
         let tree = self.tree_views.trees.get_mut(id).expect("a drawn row's tree");
         tree.selection = vec![handle.to_owned()];
         tree.focus = Some(handle.to_owned());
+        tree.anchor = Some(handle.to_owned());
         self.host.send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!([handle]), json!(handle)]);
         cx.notify();
+    }
+
+    /// listWidget.ts `MouseController.changeSelection`: Shift+click selects the range from the anchor (the focused row
+    /// without one) in place of the selected run the anchor is in; Cmd+click (Ctrl+click off macOS) adds or removes the
+    /// row and makes it the anchor. The selection is sent in row order.
+    fn change_tree_selection(&mut self, id: &'static str, handle: &str, range: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.tree_views.focus.get(id).cloned() {
+            window.focus(&focus, cx);
+        }
+        let tree = self.tree_views.trees.get_mut(id).expect("a drawn row's tree");
+        let handles: Vec<String> = tree.rows().into_iter().map(|(item, _)| item.handle.clone()).collect();
+        let Some(clicked) = handles.iter().position(|row| row == handle) else { return };
+        let mut selection: Vec<usize> = (0..handles.len()).filter(|index| tree.selection.contains(&handles[*index])).collect();
+        if range {
+            let anchor = [&tree.anchor, &tree.focus].into_iter().flatten().find_map(|anchor| handles.iter().position(|row| row == anchor)).unwrap_or(clicked);
+            tree.anchor = Some(handles[anchor].clone());
+            selection = super::scm_repositories_view::range_selection(&selection, anchor, clicked);
+        } else {
+            match selection.iter().position(|selected| *selected == clicked) {
+                Some(position) => drop(selection.remove(position)),
+                None => selection.push(clicked),
+            }
+            selection.sort_unstable();
+            tree.anchor = Some(handle.to_owned());
+        }
+        tree.selection = selection.into_iter().map(|index| handles[index].clone()).collect();
+        tree.focus = Some(handle.to_owned());
+        self.host.send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!(tree.selection), json!(handle)]);
+        cx.notify();
+    }
+
+    /// treeView.ts `MultipleSelectionActionRunner`: an item action runs with its item (`TreeViewItemHandleArg`, revived by
+    /// the host into the extension's element), then the selected items when more than one is selected and the item is
+    /// one of them.
+    fn tree_item_action_args(&self, id: &'static str, tree: &CustomTree, handle: &str) -> Vec<Value> {
+        let arg = |handle: &str| json!({ "$treeViewId": id, "$treeItemHandle": handle });
+        let mut args = vec![arg(handle)];
+        if tree.selection.len() > 1 && tree.selection.iter().any(|selected| selected == handle) {
+            args.push(Value::Array(tree.selection.iter().map(|selected| arg(selected)).collect()));
+        }
+        args
     }
 
     fn run_tree_item_command(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {

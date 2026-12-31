@@ -694,3 +694,47 @@ fn a_dragged_row_out_of_view_still_drops(cx: &mut TestAppContext) {
     let [("$handleDrop", args)] = dropped.as_slice() else { panic!("{dropped:?}") };
     assert_eq!((&args[3], &args[7]), (&json!("r102"), &json!(["r0"])));
 }
+
+/// listWidget.ts `MouseController.changeSelection` with `multipleSelectionSupport: canSelectMany`: Cmd+click (Ctrl+click
+/// off macOS) adds or removes a row and Shift+click selects the range from the anchor, neither running the item's
+/// command; a tree without `canSelectMany` keeps one selected row.
+#[gpui::test]
+fn a_tree_that_can_select_many_adds_rows_on_modifier_clicks(cx: &mut TestAppContext) {
+    let roots = [(Value::Null, json!([[0, item("a", None, 0), item("b", None, 0), item("c", None, 0), item("d", None, 0)]]))];
+    let (workbench, cx, receiver) = shown_tree("select-many", json!({ "canSelectMany": true }), &roots, false, cx);
+    let multi = crate::workbench::explorer_actions::list_multi_select_key();
+    let click = |cx: &mut VisualTestContext, handle: &str, modifiers| {
+        let selector = match handle {
+            "a" => "tree-row-a",
+            "b" => "tree-row-b",
+            "c" => "tree-row-c",
+            _ => "tree-row-d",
+        };
+        let position = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(position, modifiers);
+        sent(&receiver, cx, &[])
+    };
+    assert_eq!(click(cx, "a", gpui::Modifiers::none())[0], format!("$setSelectionAndFocus([\"{VIEW}\",[\"a\"],\"a\"])"));
+    assert_eq!(click(cx, "c", multi), vec![format!("$setSelectionAndFocus([\"{VIEW}\",[\"a\",\"c\"],\"c\"])")]);
+    assert_eq!(click(cx, "d", gpui::Modifiers::shift()), vec![format!("$setSelectionAndFocus([\"{VIEW}\",[\"a\",\"c\",\"d\"],\"d\"])")]);
+    assert_eq!(click(cx, "a", multi), vec![format!("$setSelectionAndFocus([\"{VIEW}\",[\"c\",\"d\"],\"a\"])")]);
+    assert_eq!(click(cx, "b", gpui::Modifiers::none())[0], format!("$setSelectionAndFocus([\"{VIEW}\",[\"b\"],\"b\"])"));
+
+    workbench.update(cx, |workbench, _| workbench.tree_views.trees.get_mut(VIEW).unwrap().can_select_many = false);
+    assert_eq!(click(cx, "c", multi)[0], format!("$setSelectionAndFocus([\"{VIEW}\",[\"c\"],\"c\"])"), "a single selection tree selects the row alone");
+}
+
+/// treeView.ts `MultipleSelectionActionRunner`: an item action runs with the item, then every selected item when the
+/// selection holds more than one and the item is one of them.
+#[gpui::test]
+fn an_item_action_gets_the_selected_items_with_the_item(cx: &mut TestAppContext) {
+    let roots = [(Value::Null, json!([[0, item("a", None, 0), item("b", None, 0), item("c", None, 0)]]))];
+    let (workbench, cx, _receiver) = shown_tree("action-selection", json!({ "canSelectMany": true }), &roots, false, cx);
+    let arg = |handle: &str| json!({ "$treeViewId": VIEW, "$treeItemHandle": handle });
+    let args = |cx: &mut VisualTestContext, handle: &str| workbench.read_with(cx, |workbench, _| workbench.tree_item_action_args(VIEW, &workbench.tree_views.trees[VIEW], handle));
+    assert_eq!(args(cx, "a"), vec![arg("a")]);
+
+    workbench.update(cx, |workbench, _| workbench.tree_views.trees.get_mut(VIEW).unwrap().selection = vec!["a".into(), "b".into()]);
+    assert_eq!(args(cx, "b"), vec![arg("b"), json!([arg("a"), arg("b")])]);
+    assert_eq!(args(cx, "c"), vec![arg("c")], "an item out of the selection runs alone");
+}

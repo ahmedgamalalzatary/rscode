@@ -96,6 +96,8 @@ pub struct CustomTree {
     pub expanded: HashSet<String>,
     pub selection: Vec<String>,
     pub focus: Option<String>,
+    /// listWidget.ts `getAnchor`: the row a Shift+click selects from, set by a click without it.
+    pub anchor: Option<String>,
     /// `TreeView.message`: a string, or an `IMarkdownString`.
     pub message: Option<Value>,
     pub title: Option<String>,
