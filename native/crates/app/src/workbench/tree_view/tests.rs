@@ -724,17 +724,38 @@ fn a_tree_that_can_select_many_adds_rows_on_modifier_clicks(cx: &mut TestAppCont
     assert_eq!(click(cx, "c", multi)[0], format!("$setSelectionAndFocus([\"{VIEW}\",[\"c\"],\"c\"])"), "a single selection tree selects the row alone");
 }
 
-/// treeView.ts `MultipleSelectionActionRunner`: an item action runs with the item, then every selected item when the
-/// selection holds more than one and the item is one of them.
+/// treeView.ts `MultipleSelectionActionRunner.runAction`: an item action runs with the item, then every selected item
+/// when the selection holds more than one and the item is one of them. The selection is the one when the action runs
+/// (a menu may have opened before it changed), without items the tree no longer has.
 #[gpui::test]
 fn an_item_action_gets_the_selected_items_with_the_item(cx: &mut TestAppContext) {
     let roots = [(Value::Null, json!([[0, item("a", None, 0), item("b", None, 0), item("c", None, 0)]]))];
     let (workbench, cx, _receiver) = shown_tree("action-selection", json!({ "canSelectMany": true }), &roots, false, cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = ran.clone();
+    workbench.update(cx, |workbench, _| {
+        let _ = workbench.commands.register("test.itemAction", move |_, args, _, _| {
+            record.borrow_mut().push(args);
+            Outcome::done()
+        });
+    });
     let arg = |handle: &str| json!({ "$treeViewId": VIEW, "$treeItemHandle": handle });
-    let args = |cx: &mut VisualTestContext, handle: &str| workbench.read_with(cx, |workbench, _| workbench.tree_item_action_args(VIEW, &workbench.tree_views.trees[VIEW], handle));
-    assert_eq!(args(cx, "a"), vec![arg("a")]);
+    let select = |cx: &mut VisualTestContext, selection: &[&str]| workbench.update(cx, |workbench, _| workbench.tree_views.trees.get_mut(VIEW).unwrap().selection = selection.iter().map(|handle| (*handle).to_owned()).collect());
+    let run = |cx: &mut VisualTestContext, handle: &str| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("test.itemAction", vec![arg(handle)], window, cx)));
+        ran.borrow_mut().pop().expect("the action ran")
+    };
+    assert_eq!(run(cx, "a"), vec![arg("a")]);
 
-    workbench.update(cx, |workbench, _| workbench.tree_views.trees.get_mut(VIEW).unwrap().selection = vec!["a".into(), "b".into()]);
-    assert_eq!(args(cx, "b"), vec![arg("b"), json!([arg("a"), arg("b")])]);
-    assert_eq!(args(cx, "c"), vec![arg("c")], "an item out of the selection runs alone");
+    select(cx, &["a", "b"]);
+    assert_eq!(run(cx, "b"), vec![arg("b"), json!([arg("a"), arg("b")])]);
+    assert_eq!(run(cx, "c"), vec![arg("c")], "an item out of the selection runs alone");
+
+    select(cx, &["c"]);
+    assert_eq!(run(cx, "b"), vec![arg("b")], "the selection when the action runs, not when its menu opened");
+
+    select(cx, &["a", "b", "gone"]);
+    assert_eq!(run(cx, "b"), vec![arg("b"), json!([arg("a"), arg("b")])], "a selected item the tree no longer has is left out");
+    select(cx, &["b", "gone"]);
+    assert_eq!(run(cx, "b"), vec![arg("b")]);
 }

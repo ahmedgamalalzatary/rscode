@@ -756,7 +756,7 @@ impl Workbench {
         let expanded = tree.expanded.contains(&handle);
         let mut context = context.clone();
         context.insert("viewItem".into(), item.dto["contextValue"].clone());
-        let args = self.tree_item_action_args(id, tree, &handle);
+        let args = vec![json!({ "$treeViewId": id, "$treeItemHandle": handle })];
         let actions = self.inline_actions(MenuId::ViewItemContext, None, &context, args.clone(), foreground, cx);
         let row_id = gpui::SharedString::from(format!("tree-{id}-{handle}"));
         let twistie = match (item.collapsible, expanded) {
@@ -940,16 +940,20 @@ impl Workbench {
         cx.notify();
     }
 
-    /// treeView.ts `MultipleSelectionActionRunner`: an item action runs with its item (`TreeViewItemHandleArg`, revived by
-    /// the host into the extension's element), then the selected items when more than one is selected and the item is
-    /// one of them.
-    fn tree_item_action_args(&self, id: &'static str, tree: &CustomTree, handle: &str) -> Vec<Value> {
-        let arg = |handle: &str| json!({ "$treeViewId": id, "$treeItemHandle": handle });
-        let mut args = vec![arg(handle)];
-        if tree.selection.len() > 1 && tree.selection.iter().any(|selected| selected == handle) {
-            args.push(Value::Array(tree.selection.iter().map(|selected| arg(selected)).collect()));
+    /// treeView.ts `MultipleSelectionActionRunner.runAction`: an item action runs with its item (`TreeViewItemHandleArg`,
+    /// revived by the host into the extension's element), then the selected items when more than one is selected and
+    /// the item is one of them. The selection is read when the action runs, not when its row was drawn or its menu
+    /// opened; selected items the tree no longer has are left out.
+    pub(crate) fn tree_item_action_args(&self, args: Vec<Value>) -> Vec<Value> {
+        let [item] = args.as_slice() else { return args };
+        let (Some(id), Some(handle)) = (item["$treeViewId"].as_str(), item["$treeItemHandle"].as_str()) else { return args };
+        let Some(tree) = self.tree_views.trees.get(id) else { return args };
+        let selected: Vec<_> = tree.selection.iter().filter(|selected| tree.items.contains_key(*selected)).collect();
+        if selected.len() < 2 || !selected.iter().any(|selected| *selected == handle) {
+            return args;
         }
-        args
+        let selected = selected.into_iter().map(|selected| json!({ "$treeViewId": id, "$treeItemHandle": selected })).collect();
+        vec![item.clone(), Value::Array(selected)]
     }
 
     fn run_tree_item_command(&mut self, id: &'static str, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
