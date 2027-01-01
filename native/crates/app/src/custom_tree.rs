@@ -95,6 +95,9 @@ pub struct CustomTree {
     pub has_roots: bool,
     pub children: HashMap<String, Vec<String>>,
     pub expanded: HashSet<String>,
+    /// asyncDataTree.ts setChildren preserves the expansion of a surviving item by identity.
+    /// Keep just that bit while the provider replaces a subtree.
+    refreshing_expansion: HashMap<String, bool>,
     /// Share a snapshot with draggable rows without copying every selected handle into each row.
     pub selection: Rc<Vec<String>>,
     pub focus: Option<String>,
@@ -193,7 +196,9 @@ impl CustomTree {
                 item.dto["checkbox"]["isChecked"] = Value::Bool(true);
                 checked.push(item.handle.clone());
             }
-            if item.collapsible == Collapsible::Expanded && !self.items.contains_key(&item.handle) {
+            if !self.items.contains_key(&item.handle) && item.collapsible != Collapsible::None
+                && self.refreshing_expansion.remove(&item.handle).unwrap_or(item.collapsible == Collapsible::Expanded)
+            {
                 self.expanded.insert(item.handle.clone());
             }
             handles.push(item.handle.clone());
@@ -251,7 +256,13 @@ impl CustomTree {
         self.refreshing = true;
         let Some(parent) = parent else {
             self.roots = None;
-            self.items.clear();
+            for (handle, item) in self.items.drain() {
+                if item.collapsible != Collapsible::None {
+                    let expanded = self.expanded.contains(&handle);
+                    self.refreshing_expansion.insert(handle, expanded);
+                }
+            }
+            self.expanded.clear();
             self.children.clear();
             self.fetch_failed.clear();
             return;
@@ -261,8 +272,11 @@ impl CustomTree {
             if let Some(descendants) = self.children.remove(&child) {
                 removed.extend(descendants);
             }
-            self.items.remove(&child);
-            self.fetch_failed.remove(&Some(child));
+            self.fetch_failed.remove(&Some(child.clone()));
+            let expanded = self.expanded.remove(&child);
+            if self.items.remove(&child).is_some_and(|item| item.collapsible != Collapsible::None) {
+                self.refreshing_expansion.insert(child, expanded);
+            }
         }
     }
 
@@ -273,6 +287,7 @@ impl CustomTree {
             return None;
         }
         self.refreshing = false;
+        self.refreshing_expansion.clear();
         self.anchor.take_if(|handle| !self.items.contains_key(handle));
         if let Some(removed) = self.focus.take_if(|handle| !self.items.contains_key(handle)) {
             self.last_active = Some(removed);
@@ -372,6 +387,32 @@ mod tests {
         tree.set_children(Some("a"), vec![item("a/1", Some("a"), 0)]);
         let rows: Vec<_> = tree.rows().into_iter().map(|(item, depth)| (item.handle.clone(), depth)).collect();
         assert_eq!(rows, vec![("a".into(), 0), ("b".into(), 0), ("b/1".into(), 1), ("c".into(), 0)]);
+    }
+
+    #[test]
+    fn refreshing_a_parent_keeps_collapsed_children_until_their_handles_disappear() {
+        let mut tree = CustomTree::default();
+        let children = || vec![item("q", Some("p"), 2), item("r", Some("p"), 1)];
+        tree.set_children(None, vec![item("p", None, 2)]);
+        tree.set_children(Some("p"), children());
+        tree.expanded.remove("q");
+        tree.expanded.insert("r".into());
+        for parent in [Some("p"), None] {
+            tree.invalidate_children(parent);
+            if parent.is_none() {
+                tree.set_children(None, vec![item("p", None, 2)]);
+            }
+            tree.set_children(Some("p"), children());
+            assert_eq!(tree.missing_children(), ["r"]);
+            tree.set_children(Some("r"), Vec::new());
+            tree.finish_refresh();
+        }
+        tree.invalidate_children(Some("p"));
+        tree.set_children(Some("p"), Vec::new());
+        tree.finish_refresh();
+        tree.invalidate_children(Some("p"));
+        tree.set_children(Some("p"), children());
+        assert_eq!(tree.missing_children(), ["q"], "reused handles start with the provider's defaults");
     }
 
     #[test]
