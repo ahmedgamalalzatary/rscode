@@ -112,9 +112,13 @@ impl Workbench {
         .detach();
     }
 
+    /// A task of a folder removed while the providers were asked (`onWillRemoveFolders` stops only running tasks)
+    /// does not start.
     fn run_automatic_task_list(&mut self, tasks: Vec<Task>, window: &mut Window, cx: &mut Context<Self>) {
+        let folders: Vec<PathBuf> = self.folder_paths().into_iter().flatten().collect();
         for task in tasks {
-            if self.workspace_trust.is_trusted() {
+            let in_workspace = task.workspace_folder.as_ref().is_none_or(|folder| folders.contains(folder));
+            if self.workspace_trust.is_trusted() && in_workspace {
                 drop(self.run_task(task, window, cx));
             }
         }
@@ -161,6 +165,7 @@ impl Workbench {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use futures::FutureExt;
     use serde_json::{Value, json};
 
     use crate::workbench::Workbench;
@@ -294,6 +299,69 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| workbench.run_automatic_tasks(window, cx));
         answer_host_providing(&host, &provided, cx);
         assert_eq!(running(&workbench, cx), ["on open"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder removed while the providers are asked: its configuration's task does not start, the other folder's
+    /// does.
+    #[gpui::test]
+    fn a_removed_folders_queued_task_does_not_start(cx: &mut gpui::TestAppContext) {
+        let (workbench, host, dir, cx) = folders_with_automatic_task("removed", json!({ "task.allowAutomaticTasks": "on" }), &["b"], &[], cx);
+        // `b` gets the same tasks.json as `a`, read again as the window would.
+        std::fs::create_dir_all(dir.join("b/.vscode")).unwrap();
+        std::fs::copy(dir.join("a/.vscode/tasks.json"), dir.join("b/.vscode/tasks.json")).unwrap();
+        workbench.update(cx, |workbench, _| {
+            let workspace = workbench.workspace().cloned();
+            *workbench.settings.lock().unwrap() = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), workspace);
+        });
+        let provided = |folder: &str| json!({ "name": "build", "definition": { "type": "cppbuild", "command": "/usr/bin/g++", "args": ["on open"] }, "source": { "label": "C/C++", "extensionId": "ms-vscode.cpptools", "scope": crate::uri::Uri::file(&dir.join(folder).to_string_lossy()).to_json() }, "execution": { "customExecution": "customExecution" }, "problemMatchers": [] });
+        let provided = [provided("a"), provided("b")];
+        workbench.update_in(cx, |workbench, window, cx| workbench.run_automatic_tasks(window, cx));
+        let removed = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), true, window, cx));
+        assert_eq!(removed, Ok(()));
+        answer_host_providing(&host, &provided, cx);
+        let folders: Vec<PathBuf> = workbench.read_with(cx, |workbench, _| workbench.running_tasks().into_iter().filter_map(|task| task.workspace_folder).collect());
+        assert_eq!(folders, [dir.join("a")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// terminalTaskSystem.ts `assertTaskWorkspaceTrust` after `_acquireInput`: trust revoked while a task waits for
+    /// its input ends it without running.
+    #[gpui::test]
+    fn a_task_waiting_for_its_input_does_not_start_once_trust_is_revoked(cx: &mut gpui::TestAppContext) {
+        use crate::workspace_trust::{Startup, WorkspaceTrust};
+        let (workbench, _host, dir, cx) = folder_with_automatic_task("revoked", json!({}), cx);
+        let waiting = json!({ "label": "waiting", "type": "shell", "command": "echo ${input:name}", "problemMatcher": [] });
+        let inputs = json!([{ "id": "name", "type": "promptString", "description": "Name", "default": "x" }]);
+        std::fs::write(dir.join("a/.vscode/tasks.json"), json!({ "version": "2.0.0", "tasks": [waiting], "inputs": inputs }).to_string()).unwrap();
+        let ended = workbench.update_in(cx, |workbench, window, cx| {
+            let workspace = workbench.workspace().cloned();
+            *workbench.settings.lock().unwrap() = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), workspace.clone());
+            workbench.workspace_trust = {
+                let workspace_storage = workbench.workspace_storage.clone();
+                let startup = Startup { enabled: true, workspace: workspace.as_ref(), empty_window_trusted: false, workspace_storage: &mut workspace_storage.lock().unwrap(), user_data: Path::new("") };
+                WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup)
+            };
+            workbench.set_workspace_trust(true, window, cx);
+            assert!(workbench.workspace_trust.is_trusted());
+            let task = workbench.configured_tasks().into_iter().find(|task| task.label == "waiting").expect("the task is configured");
+            workbench.run_task(task, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "the input is asked for");
+        // The trust model alone: `set_workspace_trust` would also restart the extension host.
+        workbench.update(cx, |workbench, _| {
+            let storage = workbench.workspace_storage.clone();
+            assert_eq!(workbench.workspace_trust.set_workspace_trust(false, &mut storage.lock().unwrap(), false), Ok(true));
+        });
+        workbench.update_in(cx, |workbench, window, cx| {
+            let id = workbench.quick_inputs.current().expect("the prompt is still open").id;
+            workbench.quick_inputs.get_mut(id).unwrap().accept_from_ui();
+            workbench.flush_quick_input_events(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(running(&workbench, cx).is_empty(), "{:?}", running(&workbench, cx));
+        assert_eq!(ended.now_or_never(), Some(Ok(None)), "the run ends without an exit code");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

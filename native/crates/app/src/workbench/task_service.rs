@@ -419,7 +419,7 @@ impl Workbench {
     }
 
     /// The workspace folders' paths, `None` for one of another scheme.
-    fn folder_paths(&self) -> Vec<Option<PathBuf>> {
+    pub(super) fn folder_paths(&self) -> Vec<Option<PathBuf>> {
         self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.local_path().map(Path::to_path_buf)).collect()).unwrap_or_default()
     }
 
@@ -714,7 +714,16 @@ impl Workbench {
     }
 
     /// terminalTaskSystem.ts `_executeInTerminal`: a terminal named after the task runs it.
+    /// `assertTaskWorkspaceTrust` there and after the dependencies and inputs: trust revoked while the task waited for
+    /// them ends it without running.
     fn launch_task(&mut self, task: Task, requested: Option<RequestedExecution>, start_id: Option<String>, reply: oneshot::Sender<Option<i32>>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace_trust.is_trusted() {
+            if let Some(start_id) = start_id {
+                self.host.send("ExtHostTask", "$OnDidEndTask", vec![json!({ "id": task.id, "task": task.to_dto() }), json!(start_id)]);
+            }
+            let _ = reply.send(None);
+            return;
+        }
         // `run`: past `runOptions.instanceLimit` (1 by default) the task does not start again; the caller waits for the
         // newest instance and `_handleInstancePolicy` applies.
         let instances: Vec<usize> = (0..self.tasks.active.len()).filter(|&index| self.tasks.active[index].task.map_key() == task.map_key()).collect();
