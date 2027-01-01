@@ -125,7 +125,6 @@ impl Workbench {
     pub fn execute_command(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.welcome_command_executed(id);
         self.record_terminal_command(id);
-        let args = self.tree_item_action_args(args);
         let side = self.leave_side_group_for(id);
         let event = format!("onCommand:{id}");
         let activation = self.host.activate_by_event(&event);

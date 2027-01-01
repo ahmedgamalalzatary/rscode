@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::bail;
 use serde_json::{Map, Value};
@@ -28,6 +29,32 @@ pub const POLICY: &str = "ExtensionStores";
 pub const SERVICE_URL_SETTING: &str = "extensions.gallery.serviceUrl";
 /// The installed extension's description key with the id of the store it came from (`metadata.store`).
 pub const STORE_KEY: &str = "store";
+/// Upstream's `ExtensionRequestsTimeoutConfigKey`: the timeout of every request to a store, in milliseconds.
+pub const REQUEST_TIMEOUT_SETTING: &str = "extensions.requestTimeout";
+
+/// The longest timeout, in milliseconds: 24 days, under the `long` of milliseconds curl keeps on Windows.
+const LONGEST_REQUEST_TIMEOUT: u64 = 24 * 24 * 60 * 60 * 1000;
+static REQUEST_TIMEOUT: AtomicU64 = AtomicU64::new(60_000);
+
+/// extensionGalleryService.ts `getRequestTimeout`: a number of milliseconds from 0 up, else 60000. Upstream's
+/// requestService.ts sets no timeout for 0; here 0 and a longer value are the longest timeout.
+pub fn request_timeout_of(setting: Option<&Value>) -> Duration {
+    let millis = match setting.and_then(Value::as_f64) {
+        Some(millis) if millis == 0.0 => LONGEST_REQUEST_TIMEOUT,
+        Some(millis) if millis > 0.0 => (millis as u64).clamp(1, LONGEST_REQUEST_TIMEOUT),
+        _ => 60_000,
+    };
+    Duration::from_millis(millis)
+}
+
+/// The value of `extensions.requestTimeout`, an application setting, for the requests of every store from now on.
+pub fn set_request_timeout(setting: Option<&Value>) {
+    REQUEST_TIMEOUT.store(request_timeout_of(setting).as_millis() as u64, Ordering::Relaxed);
+}
+
+fn request_timeout() -> Duration {
+    Duration::from_millis(REQUEST_TIMEOUT.load(Ordering::Relaxed))
+}
 
 /// The protocol a store speaks, the `type` of its entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -320,6 +347,16 @@ pub enum Lock {
 
 /// What `Stores::updates` asks of an installed extension: its id, uuid and channel, and the store its install recorded.
 pub type UpdateQuery = (ExtensionInfo, Option<String>);
+
+/// What an update check found, and the stores that failed to answer: a partial answer keeps its matches
+/// and still reports the failure, so an incomplete check never looks successful.
+#[derive(Debug, Default)]
+pub struct UpdateCheck {
+    /// The latest compatible version of each installed extension a store answered for.
+    pub extensions: Vec<GalleryExtension>,
+    /// One error per store that failed, in the order the stores were asked.
+    pub errors: Vec<anyhow::Error>,
+}
 
 /// The `UpdateQuery` of an installed extension.
 pub fn update_query(extension: &ScannedExtension) -> UpdateQuery {
@@ -641,7 +678,7 @@ impl Stores {
 
     /// The latest compatible version of each installed user extension in the store it came from; one not installed from
     /// a store asks the enabled stores in order. An extension whose store is disabled or removed is not asked for.
-    pub fn updates(&self, installed: &[UpdateQuery]) -> anyhow::Result<Vec<GalleryExtension>> {
+    pub fn updates(&self, installed: &[UpdateQuery]) -> UpdateCheck {
         let mut by_store: Vec<(&Store, Vec<ExtensionInfo>)> = Vec::new();
         let mut storeless = Vec::new();
         for (info, store) in installed {
@@ -662,18 +699,24 @@ impl Stores {
                 Err(error) => errors.push(error),
             }
         }
-        if !storeless.is_empty() {
-            match self.get_extensions(&storeless, true) {
-                Ok(extensions) => found.extend(extensions),
-                Err(error) => errors.push(error),
+        // A storeless extension belongs to the first enabled store that has it, so a store that fails
+        // ends the lookup for the ids still left: a later store must not take them over (rscode#2118).
+        let mut storeless_found: Vec<GalleryExtension> = Vec::new();
+        for store in self.enabled() {
+            let wanted: Vec<ExtensionInfo> = storeless.iter().filter(|info| !storeless_found.iter().any(|extension| extension.id.eq_ignore_ascii_case(&info.id))).cloned().collect();
+            if wanted.is_empty() {
+                break;
+            }
+            match self.ask(store, &wanted, true) {
+                Ok(extensions) => storeless_found.extend(extensions),
+                Err(error) => {
+                    errors.push(error);
+                    break;
+                }
             }
         }
-        if found.is_empty()
-            && let Some(error) = errors.into_iter().next()
-        {
-            return Err(error);
-        }
-        Ok(found)
+        found.extend(storeless.iter().filter_map(|info| storeless_found.iter().find(|extension| extension.id.eq_ignore_ascii_case(&info.id)).cloned()));
+        UpdateCheck { extensions: found, errors }
     }
 
     /// The client of the store an extension came from.

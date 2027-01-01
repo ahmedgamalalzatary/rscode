@@ -225,7 +225,9 @@ impl Workbench {
             if !matches!(answer.await, Ok((0, _))) {
                 return drop(sender.send(Err(serialized_error("Canceled"))));
             }
-            let Ok(Outcome::Pending(installed)) = workbench.update(cx, |workbench, cx| workbench.install_from_gallery(id, version, pre_release, None, cx)) else {
+            // Install from the store the prompt named, not whichever store answers first now.
+            let store = (!extension.store.is_empty()).then(|| extension.store.clone());
+            let Ok(Outcome::Pending(installed)) = workbench.update(cx, |workbench, cx| workbench.install_from_gallery(id, version, pre_release, store, cx)) else {
                 return;
             };
             let _ = sender.send(installed.await.unwrap_or(Ok(Value::Null)));
@@ -599,6 +601,7 @@ impl Workbench {
     /// Runs the jobs one after another on the host thread, then reads the contributions of the running extensions once.
     /// The first failure is shown and rejects the command, as `onUnexpectedError` and the rethrow upstream do.
     pub(super) fn run_extension_jobs(&mut self, jobs: Vec<Job>, done: Option<std::borrow::Cow<'static, str>>, cx: &mut Context<Self>, error_text: impl Fn(String) -> String + 'static) -> Outcome {
+        let start = self.extension_host_starts;
         let replies: Vec<_> = jobs.into_iter().map(|job| self.host.run_extensions(job)).collect();
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |workbench, cx| {
@@ -618,7 +621,12 @@ impl Workbench {
                 }
             }
             if let Some(running) = running
-                && workbench.update(cx, |workbench, cx| { workbench.set_running_extensions(running, cx); cx.notify(); }).is_err()
+                && workbench.update(cx, |workbench, cx| {
+                    if workbench.is_current_host(start) {
+                        workbench.set_running_extensions(running, cx);
+                        cx.notify();
+                    }
+                }).is_err()
             {
                 return;
             }
@@ -850,6 +858,7 @@ fn install_error(error: &anyhow::Error) -> String {
         Some(InstallError::Platform(id, platform)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#incompatible platform", "The '{0}' extension is not available in {1} for the {2} platform.", &[id, exthost::product_name(), platform]),
         Some(InstallError::NoRelease(name)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundReleaseExtension", "Can't install release version of '{0}' extension because it has no release version.", &[name]),
         Some(InstallError::Incompatible(id, version)) => crate::nls::localize_args("vs/platform/extensionManagement/common/abstractExtensionManagementService#notFoundCompatibleDependency", "Can't install '{0}' extension because it is not compatible with the current version of {1} (version {2}).", &[id, exthost::product_name(), version]),
+        Some(reason @ InstallError::MissingGalleryKey) => crate::nls::localize_args("vs/platform/extensionManagement/node/extensionManagementService#signature verification failed", &reason.to_string(), &["MissingOpenVSXPublicKey"]),
         Some(InstallError::Signature(code)) => crate::nls::localize_args("vs/platform/extensionManagement/node/extensionManagementService#signature verification failed", "Signature verification failed with '{0}' error.", &[code]),
         Some(InstallError::StoreDisabled(id, store)) => crate::nls::localize_args("rscode/workbench/extensions#storeIsDisabled", "The extension '{0}' cannot be installed because its store '{1}' is disabled.", &[id, store]),
         Some(InstallError::StoreRemoved(id, store)) => crate::nls::localize_args("rscode/workbench/extensions#storeWasRemoved", "The extension '{0}' cannot be installed because its store '{1}' was removed.", &[id, store]),
